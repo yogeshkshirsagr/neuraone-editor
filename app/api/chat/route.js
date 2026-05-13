@@ -38,6 +38,9 @@ export async function POST(req) {
       conversationId,
     } = body;
 
+    //
+    // VALIDATION
+    //
     if (
       !message ||
       !workspaceId ||
@@ -87,6 +90,12 @@ export async function POST(req) {
           workspaceId,
           userId,
         },
+
+        select: {
+          id: true,
+          title: true,
+          memorySummary: true,
+        },
       });
 
     if (!conversation) {
@@ -102,122 +111,281 @@ export async function POST(req) {
     }
 
     //
-    // SAVE USER MESSAGE FIRST
+    // SAVE USER MESSAGE
     //
     await prisma.chatMessage.create({
       data: {
         conversationId,
         role: "user",
         content: message,
-        sources: {},
+        sources: [],
       },
     });
 
     //
-    // UPDATE CONVERSATION
+    // NORMALIZED QUERY
     //
-    await prisma.conversation.update({
-      where: {
-        id: conversationId,
-      },
-
-      data: {
-        lastMessage: message,
-      },
-    });
+    const normalizedMessage =
+      message.toLowerCase();
 
     //
-    // CREATE EMBEDDING
+    // DETECT LIST QUESTIONS
     //
-    let relevantNotes = [];
+    const isListQuery =
+      normalizedMessage.includes(
+        "which notes"
+      ) ||
+      normalizedMessage.includes(
+        "related notes"
+      ) ||
+      normalizedMessage.includes(
+        "show notes"
+      ) ||
+      normalizedMessage.includes(
+        "mention"
+      ) ||
+      normalizedMessage.includes(
+        "list notes"
+      );
+
+    //
+    // KEYWORDS
+    //
+    const keywords =
+      normalizedMessage
+        .replace(/[^\w\s]/g, "")
+        .split(" ")
+        .filter(
+          (w) => w.length > 3
+        );
+
+    //
+    // QUERY EMBEDDING
+    //
+    const queryEmbedding =
+      await createEmbedding(message);
+
+    //
+    // VECTOR SEARCH
+    //
+    let retrievedChunks = [];
 
     try {
-      const queryEmbedding =
-        await createEmbedding(message);
-
-      //
-      // VECTOR SEARCH
-      //
-      relevantNotes =
+      retrievedChunks =
         await prisma.$queryRawUnsafe(
           `
           SELECT
-            id,
-            title,
-            content,
-            summary,
-            "aiSummary",
+            nc.id,
+            nc.content,
+            nc."chunkIndex",
+
+            n.id as "noteId",
+            n.title,
+            n.summary,
+            n."aiSummary",
+            n.type,
+            n."folderId",
+            n."workspaceId",
+
+            f.name as "folderName",
 
             1 - (
-              embedding <=> $1::vector
+              nc.embedding <=> $1::vector
             ) AS similarity
 
-          FROM "Note"
+          FROM "NoteChunk" nc
+
+          JOIN "Note" n
+            ON nc."noteId" = n.id
+
+          LEFT JOIN "Folder" f
+            ON n."folderId" = f.id
 
           WHERE
-            "workspaceId" = $2
-            AND embedding IS NOT NULL
+            nc."workspaceId" = $2
+            AND nc.embedding IS NOT NULL
 
-          ORDER BY embedding <=> $1::vector
+          ORDER BY
+            nc.embedding <=> $1::vector
 
-          LIMIT 6
+          LIMIT 15
           `,
           `[${queryEmbedding.join(",")}]`,
           workspaceId
         );
+
     } catch (vectorError) {
       console.error(
         "VECTOR SEARCH ERROR:",
         vectorError
       );
-
-      //
-      // FALLBACK
-      //
-      relevantNotes =
-        await prisma.note.findMany({
-          where: {
-            workspaceId,
-          },
-
-          orderBy: {
-            updatedAt: "desc",
-          },
-
-          take: 5,
-
-          select: {
-            id: true,
-            title: true,
-            content: true,
-            summary: true,
-            aiSummary: true,
-          },
-        });
     }
 
     //
-    // BUILD CONTEXT
+    // FILTER LOW RELEVANCE
     //
-    const context = relevantNotes
-      .map((note) => {
-        return `
+    retrievedChunks =
+      retrievedChunks.filter(
+        (chunk) =>
+          Number(
+            chunk.similarity || 0
+          ) > 0.55
+      );
+
+    //
+    // STRICT FILTER
+    // FOR NOTE LIST QUERIES
+    //
+    if (isListQuery) {
+      const usefulKeywords =
+        keywords.filter(
+          (k) =>
+            ![
+              "which",
+              "notes",
+              "related",
+              "show",
+              "mention",
+              "list",
+              "about",
+            ].includes(k)
+        );
+
+      retrievedChunks =
+        retrievedChunks.filter(
+          (chunk) => {
+            const combined =
+              `
+${chunk.title || ""}
+${chunk.summary || ""}
+${chunk.aiSummary || ""}
+${chunk.content || ""}
+`
+                .toLowerCase();
+
+            return usefulKeywords.some(
+              (keyword) =>
+                combined.includes(
+                  keyword
+                )
+            );
+          }
+        );
+    }
+
+    //
+    // MERGE CHUNKS INTO NOTES
+    //
+    const noteMap = new Map();
+
+    retrievedChunks.forEach(
+      (chunk) => {
+        if (
+          !noteMap.has(
+            chunk.noteId
+          )
+        ) {
+          noteMap.set(
+            chunk.noteId,
+            {
+              id: chunk.noteId,
+
+              title:
+                chunk.title,
+
+              summary:
+                chunk.summary,
+
+              aiSummary:
+                chunk.aiSummary,
+
+              type:
+                chunk.type ||
+                "Knowledge",
+
+              folderId:
+                chunk.folderId,
+
+              folderName:
+                chunk.folderName ||
+                "General",
+
+              workspaceId:
+                chunk.workspaceId,
+
+              content:
+                chunk.content,
+
+              similarity:
+                Number(
+                  chunk.similarity
+                ),
+            }
+          );
+        }
+      }
+    );
+
+    //
+    // FINAL NOTES
+    //
+    const retrievedNotes =
+      Array.from(
+        noteMap.values()
+      ).slice(0, 5);
+
+    //
+    // NO MATCH
+    //
+    if (
+      retrievedNotes.length === 0
+    ) {
+      const fallback =
+        "I could not find relevant information in your workspace notes.";
+
+      await prisma.chatMessage.create({
+        data: {
+          conversationId,
+          role: "assistant",
+          content: fallback,
+          sources: [],
+        },
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: fallback,
+        sources: [],
+      });
+    }
+
+    //
+    // CONTEXT
+    //
+    const context =
+      retrievedNotes
+        .map((note) => {
+          return `
 TITLE:
-${note.title || ""}
+${note.title}
+
+FOLDER:
+${note.folderName}
 
 SUMMARY:
-${note.summary || ""}
-
-AI SUMMARY:
-${note.aiSummary || ""}
+${note.summary || note.aiSummary || ""}
 
 CONTENT:
-${String(note.content || "")
+${String(
+  note.content || ""
+)
   .replace(/<[^>]*>/g, "")
-  .slice(0, 4000)}
+  .slice(0, 1800)}
 `;
-      })
-      .join("\n\n---\n\n");
+        })
+        .join(
+          "\n\n------------------\n\n"
+        );
 
     //
     // CHAT HISTORY
@@ -232,7 +400,7 @@ ${String(note.content || "")
           createdAt: "asc",
         },
 
-        take: 12,
+        take: 6,
 
         select: {
           role: true,
@@ -241,13 +409,13 @@ ${String(note.content || "")
       });
 
     //
-    // OPENAI RESPONSE
+    // AI COMPLETION
     //
     const completion =
       await openai.chat.completions.create({
         model: "gpt-4.1-mini",
 
-        temperature: 0.7,
+        temperature: 0.1,
 
         messages: [
           {
@@ -256,27 +424,38 @@ ${String(note.content || "")
             content: `
 You are NeuraOne AI.
 
-You are a premium AI workspace assistant.
+You answer ONLY from workspace knowledge.
 
-Your responsibilities:
-- answer questions from workspace memory
-- summarize notes
-- connect ideas
-- help decision making
-- explain stored information
-- provide intelligent insights
+STRICT RULES:
 
-RULES:
-- prioritize workspace context
-- if workspace context is insufficient, clearly say so
-- keep answers concise but useful
-- format cleanly
-- never hallucinate fake workspace data
+1. Never hallucinate notes.
+
+2. Never mention notes not present in context.
+
+3. Use ONLY relevant notes.
+
+4. If user asks:
+- which notes
+- related notes
+- mention notes
+- show notes
+
+Return ONLY matching notes.
+
+5. Never summarize unrelated notes.
+
+6. Keep responses concise.
+
+7. If answer unavailable say:
+"I could not find that in workspace notes."
 
 WORKSPACE:
 ${workspace.name}
 
-WORKSPACE CONTEXT:
+MEMORY:
+${conversation.memorySummary || ""}
+
+WORKSPACE NOTES:
 ${context}
 `,
           },
@@ -285,12 +464,72 @@ ${context}
             role: m.role,
             content: m.content,
           })),
+
+          {
+            role: "user",
+            content: message,
+          },
         ],
       });
 
+    //
+    // AI MESSAGE
+    //
     const aiMessage =
-      completion?.choices?.[0]?.message
-        ?.content || "I could not generate a response.";
+      completion?.choices?.[0]
+        ?.message?.content ||
+      "I could not generate a response.";
+
+    //
+    // FILTER SOURCES
+    //
+    const cleanSources =
+      retrievedNotes
+        .filter((note) => {
+          const lower =
+            aiMessage.toLowerCase();
+
+          return (
+            lower.includes(
+              note.title.toLowerCase()
+            ) ||
+            Number(
+              note.similarity
+            ) > 0.82
+          );
+        })
+        .slice(0, 4)
+        .map((note) => ({
+          noteId: note.id,
+
+          folderId:
+            note.folderId,
+
+          workspaceId:
+            note.workspaceId,
+
+          title:
+            note.title,
+
+          folderName:
+            note.folderName,
+
+          type:
+            note.type,
+
+          similarity:
+            Number(
+              note.similarity
+            ).toFixed(3),
+
+          preview: String(
+            note.summary ||
+              note.content ||
+              ""
+          )
+            .replace(/\n/g, " ")
+            .slice(0, 220),
+        }));
 
     //
     // SAVE AI MESSAGE
@@ -298,20 +537,47 @@ ${context}
     await prisma.chatMessage.create({
       data: {
         conversationId,
-
         role: "assistant",
-
         content: aiMessage,
-
-        sources: relevantNotes || {},
+        sources: cleanSources,
       },
     });
 
     //
-    // UPDATE CONVERSATION TITLE
+    // UPDATE MEMORY
+    //
+    await prisma.conversation.update({
+      where: {
+        id: conversationId,
+      },
+
+      data: {
+        lastMessage: message,
+
+        memorySummary:
+          aiMessage.slice(
+            0,
+            1200
+          ),
+
+        discussedNotes:
+          cleanSources.map(
+            (s) => s.title
+          ),
+
+        activeTopics: keywords,
+
+        lastAIState:
+          "Answered workspace question",
+      },
+    });
+
+    //
+    // AUTO TITLE
     //
     if (
-      conversation.title === "New Chat"
+      conversation.title ===
+      "New Chat"
     ) {
       await prisma.conversation.update({
         where: {
@@ -320,20 +586,21 @@ ${context}
 
         data: {
           title:
-            message.slice(0, 40),
+            message
+              .replace(/\n/g, " ")
+              .slice(0, 42) ||
+            "New Chat",
         },
       });
     }
 
     //
-    // SUCCESS
+    // RESPONSE
     //
     return NextResponse.json({
       success: true,
-
       message: aiMessage,
-
-      sources: relevantNotes,
+      sources: cleanSources,
     });
 
   } catch (error) {

@@ -348,9 +348,9 @@ export default function NoteList({
           flex: 1,
         }}
       >
-        {filteredNotes.map((note) => (
+        {filteredNotes.map((note,index) => (
           <div
-            key={note.id}
+            key={`${note.id || "note"}-${index}`}
             onClick={() =>
               router.push(
                 `/workspace/${workspaceId}/memories/${activeFolder}/${note.id}`
@@ -443,7 +443,7 @@ export default function NoteList({
                   .slice(0, 2)
                   .map((tag) => (
                     <span
-                      key={tag}
+                      key={`${note.id}-${tag}`}
                       style={{
                         background:
                           "#f3f4f6",

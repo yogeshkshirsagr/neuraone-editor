@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { createEmbedding } from "@/lib/embeddings";
+import { chunkText } from "@/lib/chunkText";
+
 //
 // ✅ EXTRACT WIKI LINKS
 //
@@ -243,6 +245,118 @@ ${content || ""}
         id
       );
     }
+
+    //
+// ✅ REGENERATE NOTE CHUNKS
+//
+try {
+  console.log(
+    "🧩 STARTING CHUNK REGENERATION"
+  );
+
+  //
+  // DELETE OLD CHUNKS
+  //
+  await prisma.noteChunk.deleteMany({
+    where: {
+      noteId: id,
+    },
+  });
+
+  //
+  // CREATE NEW CHUNKS
+  //
+  const cleanContent =
+  (content || "").replace(
+    /<[^>]*>/g,
+    " "
+  );
+
+const chunks =
+  chunkText(cleanContent);
+
+  console.log(
+    "TOTAL CHUNKS:",
+    chunks.length
+  );
+
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+
+    try {
+      //
+      // CREATE CHUNK EMBEDDING
+      //
+      const chunkEmbedding =
+        await createEmbedding(chunk);
+
+      //
+      // VECTOR STRING
+      //
+      const vectorString =
+        `[${chunkEmbedding.join(",")}]`;
+
+      //
+      // INSERT CHUNK
+      //
+      await prisma.$executeRawUnsafe(
+        `
+        INSERT INTO "NoteChunk"
+        (
+          id,
+          "noteId",
+          "workspaceId",
+          content,
+          "chunkIndex",
+          "tokenCount",
+          embedding,
+          metadata,
+          "createdAt",
+          "updatedAt"
+        )
+        VALUES
+        (
+          gen_random_uuid()::text,
+          $1,
+          $2,
+          $3,
+          $4,
+          $5,
+          $6::vector,
+          '{}'::jsonb,
+          NOW(),
+          NOW()
+        )
+      `,
+        id,
+        updatedNote.workspaceId,
+        chunk,
+        i,
+        chunk.length,
+        vectorString
+      );
+
+      console.log(
+        `✅ Chunk ${i} inserted`
+      );
+    } catch (chunkError) {
+      console.error(
+        `❌ Chunk ${i} failed`
+      );
+
+      console.error(chunkError);
+    }
+  }
+
+  console.log(
+    "🎉 CHUNK REGENERATION FINISHED"
+  );
+} catch (chunkSystemError) {
+  console.error(
+    "❌ CHUNK SYSTEM ERROR:",
+    chunkSystemError
+  );
+}
 
     //
     // ✅ EXTRACT LINKS

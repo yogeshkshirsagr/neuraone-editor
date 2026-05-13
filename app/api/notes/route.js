@@ -1,16 +1,23 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+
 import { chunkText } from "@/lib/chunkText";
 import { createEmbedding } from "@/lib/embeddings";
 
+import { buildNoteRelationships } from "@/lib/buildRelations";
+
 //
-// ✅ GET NOTES
+// =========================
+// GET NOTES
+// =========================
 //
 export async function GET(req) {
   try {
     const { searchParams } = new URL(req.url);
 
-    const folderId = searchParams.get("folderId");
+    const folderId =
+      searchParams.get("folderId");
+
     const workspaceId =
       searchParams.get("workspaceId");
 
@@ -28,34 +35,52 @@ export async function GET(req) {
         : {}),
     };
 
-    const notes = await prisma.note.findMany({
-      where,
+    const notes =
+      await prisma.note.findMany({
+        where,
 
-      orderBy: [
-        { isPinned: "desc" },
-        { updatedAt: "desc" },
-      ],
-    });
+        orderBy: [
+          {
+            isPinned: "desc",
+          },
+
+          {
+            updatedAt: "desc",
+          },
+        ],
+      });
 
     return NextResponse.json(notes);
+
   } catch (error) {
-    console.error("GET NOTES ERROR:", error);
+    console.error(
+      "GET NOTES ERROR:",
+      error
+    );
 
     return NextResponse.json(
-      { error: "Failed to fetch notes" },
-      { status: 500 }
+      {
+        error: "Failed to fetch notes",
+      },
+      {
+        status: 500,
+      }
     );
   }
 }
 
 //
-// ✅ CREATE NOTE
+// =========================
+// CREATE NOTE
+// =========================
 //
 export async function POST(req) {
   try {
-    const body = await req.json();
+    console.log(
+      "🚀 NOTE CREATE STARTED"
+    );
 
-    console.log("BODY RECEIVED:", body);
+    const body = await req.json();
 
     const {
       folderId,
@@ -73,138 +98,192 @@ export async function POST(req) {
     } = body;
 
     //
-    // ✅ VALIDATION
+    // VALIDATION
     //
     if (!workspaceId || !userId) {
       return NextResponse.json(
-        { error: "Missing workspaceId or userId" },
-        { status: 400 }
+        {
+          error:
+            "Missing workspaceId or userId",
+        },
+        {
+          status: 400,
+        }
       );
     }
 
     //
-    // ✅ CREATE NOTE
+    // SAFE VALUES
     //
-    const note = await prisma.note.create({
-      data: {
-        title: title || "Untitled",
+    const safeTitle =
+      title || "Untitled";
 
-        content: content || "",
-
-        type: type || "note",
-
-        tags: tags || [],
-
-        summary: summary || "",
-
-        isPinned: isPinned || false,
-
-        aiSummary:
-          summary ||
-          (content
-            ? content.slice(0, 300)
-            : ""),
-
-        embeddingReady: false,
-
-        folderId,
-        workspaceId,
-        userId,
-      },
-    });
+    const safeContent =
+      content || "";
 
     //
-// ✅ CREATE NOTE CHUNKS
-//
-const safeContent = content || "";
-
-console.log("SAFE CONTENT:", safeContent);
-
-const chunks = chunkText(safeContent);
-
-console.log("CHUNKS ARRAY:", chunks);
-
-console.log("TOTAL CHUNKS:", chunks.length);
-
-for (let i = 0; i < chunks.length; i++) {
-  const chunk = chunks[i];
-
-  console.log("PROCESSING CHUNK:", i);
-
-  try {
+    // CREATE NOTE
     //
-    // ✅ CREATE EMBEDDING
-    //
-    const embedding =
-      await createEmbedding(chunk);
+    const note =
+      await prisma.note.create({
+        data: {
+          title: safeTitle,
+
+          content: safeContent,
+
+          type: type || "note",
+
+          tags: tags || [],
+
+          summary: summary || "",
+
+          aiSummary:
+            summary ||
+            safeContent.slice(0, 500),
+
+          isPinned:
+            isPinned || false,
+
+          embeddingReady: false,
+
+          folderId,
+          workspaceId,
+          userId,
+        },
+      });
 
     console.log(
-      "EMBEDDING CREATED:",
-      embedding?.length
+      "✅ NOTE CREATED:",
+      note.id
     );
 
     //
-    // ✅ CONVERT VECTOR
+    // CREATE CHUNKS
     //
-    const vectorString =
-      `[${embedding.join(",")}]`;
+    const chunks =
+      chunkText(safeContent);
 
     console.log(
-      "VECTOR STRING READY"
+      "📦 TOTAL CHUNKS:",
+      chunks.length
     );
 
     //
-    // ✅ RAW INSERT
+    // INSERT CHUNKS
     //
-    const result =
-      await prisma.$executeRawUnsafe(`
-        INSERT INTO "NoteChunk"
-        (
-          id,
-          "noteId",
-          "workspaceId",
-          content,
-          "chunkIndex",
-          "tokenCount",
-          embedding,
-          metadata,
-          "createdAt",
-          "updatedAt"
-        )
-        VALUES
-        (
-          gen_random_uuid()::text,
-          '${note.id}',
-          '${note.workspaceId}',
-          ${JSON.stringify(chunk)},
-          ${i},
-          ${chunk.length},
-          '${vectorString}'::vector,
-          '{}'::jsonb,
-          NOW(),
-          NOW()
-        )
-      `);
+    for (
+      let i = 0;
+      i < chunks.length;
+      i++
+    ) {
+      try {
+        const chunk = chunks[i];
 
-    console.log(
-      "INSERT RESULT:",
-      result
-    );
+        //
+        // CREATE EMBEDDING
+        //
+        let embedding = null;
 
-    console.log(
-      `✅ Chunk ${i} inserted`
-    );
-  } catch (chunkError) {
-    console.error(
-      "❌ FULL CHUNK ERROR:"
-    );
+        try {
+          embedding =
+            await createEmbedding(
+              chunk
+            );
+        } catch (
+          embeddingError
+        ) {
+          console.error(
+            `CHUNK ${i} EMBEDDING ERROR:`,
+            embeddingError
+          );
+        }
 
-    console.error(chunkError);
-  }
-}
+        //
+        // CREATE CHUNK
+        //
+        const createdChunk =
+          await prisma.noteChunk.create({
+            data: {
+              noteId: note.id,
+
+              workspaceId,
+
+              content: chunk,
+
+              chunkIndex: i,
+
+              tokenCount:
+                chunk.length,
+
+              metadata: {
+                title: safeTitle,
+                type:
+                  type || "note",
+              },
+            },
+          });
+
+        //
+        // OPTIONAL:
+        // SAVE VECTOR VIA RAW SQL
+        //
+        if (embedding) {
+          try {
+            await prisma.$executeRawUnsafe(
+              `
+              UPDATE "NoteChunk"
+              SET embedding = $1::vector
+              WHERE id = $2
+              `,
+              JSON.stringify(embedding),
+              createdChunk.id
+            );
+          } catch (vectorError) {
+            console.error(
+              `VECTOR SAVE ERROR ${i}:`,
+              vectorError
+            );
+          }
+        }
+
+        console.log(
+          `✅ CHUNK ${i} CREATED:`,
+          createdChunk.id
+        );
+
+      } catch (chunkError) {
+        console.error(
+          `❌ CHUNK ${i} ERROR:`,
+          chunkError
+        );
+      }
+    }
 
     //
-    // ✅ MARK EMBEDDING READY
+    // BUILD RELATIONSHIPS
+    //
+    try {
+      console.log(
+        "🕸️ BUILDING RELATIONSHIPS"
+      );
+
+      await buildNoteRelationships(
+        note
+      );
+
+      console.log(
+        "✅ RELATIONSHIPS CREATED"
+      );
+
+    } catch (relationError) {
+      console.error(
+        "RELATIONSHIP ERROR:",
+        relationError
+      );
+    }
+
+    //
+    // MARK READY
     //
     await prisma.note.update({
       where: {
@@ -216,13 +295,29 @@ for (let i = 0; i < chunks.length; i++) {
       },
     });
 
-    return NextResponse.json(note);
+    console.log(
+      "🎉 NOTE PIPELINE COMPLETE"
+    );
+
+    return NextResponse.json({
+      success: true,
+      note,
+    });
+
   } catch (error) {
-    console.error("CREATE NOTE ERROR:", error);
+    console.error(
+      "CREATE NOTE ERROR:",
+      error
+    );
 
     return NextResponse.json(
-      { error: "Failed to create note" },
-      { status: 500 }
+      {
+        error:
+          "Failed to create note",
+      },
+      {
+        status: 500,
+      }
     );
   }
 }

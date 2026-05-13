@@ -7,22 +7,25 @@ import {
   useState,
 } from "react";
 
-import { useRouter } from "next/navigation";
+import {
+  Sparkles,
+  ArrowUp,
+  Bot,
+  User2,
+} from "lucide-react";
 
 import ConversationSidebar from "@/components/chat/ConversationSidebar";
+
+import SourceCard from "@/components/chat/SourceCard";
 
 export default function ChatPage({
   params,
 }) {
-  //
-  // NEXT 16
-  //
-  const resolvedParams = use(params);
+  const resolvedParams =
+  use(params);
 
   const workspaceId =
-    resolvedParams.workspaceId;
-
-  const router = useRouter();
+  resolvedParams.workspaceId;
 
   //
   // STATES
@@ -61,13 +64,13 @@ export default function ChatPage({
   const bottomRef = useRef(null);
 
   //
-  // AUTO SCROLL
+  // AUTOSCROLL
   //
   useEffect(() => {
     bottomRef.current?.scrollIntoView({
       behavior: "smooth",
     });
-  }, [messages]);
+  }, [messages, loading]);
 
   //
   // LOAD CONVERSATIONS
@@ -102,22 +105,31 @@ export default function ChatPage({
       const data = await res.json();
 
       if (Array.isArray(data)) {
-        setMessages(data);
-      } else {
-        setMessages([]);
-      }
+  const normalized =
+    data.map((msg) => ({
+      ...msg,
+
+      sources:
+        Array.isArray(
+          msg.sources
+        )
+          ? msg.sources
+          : [],
+    }));
+
+  setMessages(normalized);
+}
     } catch (error) {
       console.error(error);
     }
   }
 
   //
-  // CREATE NEW CHAT
+  // CREATE CHAT
   //
   async function createNewChat() {
     try {
       setConnecting(true);
-      setError("");
 
       const res = await fetch(
         "/api/conversation/create",
@@ -140,10 +152,8 @@ export default function ChatPage({
       if (!res.ok) {
         setError(
           data.error ||
-            "Unable to create chat."
+            "Failed creating chat."
         );
-
-        setConnecting(false);
 
         return;
       }
@@ -153,72 +163,75 @@ export default function ChatPage({
       setMessages([]);
 
       await loadConversations();
-
-      setConnecting(false);
     } catch (error) {
       console.error(error);
 
       setError(
         "Unable to create chat."
       );
-
+    } finally {
       setConnecting(false);
     }
   }
 
   //
-  // INITIAL LOAD
-  //
-  useEffect(() => {
-    if (
-      initializedRef.current ||
-      !workspaceId
-    ) {
-      return;
-    }
+// INITIAL LOAD
+//
+useEffect(() => {
+  if (
+    initializedRef.current ||
+    !workspaceId
+  ) {
+    return;
+  }
 
-    initializedRef.current = true;
+  initializedRef.current = true;
 
-    async function init() {
-      await loadConversations();
+  async function init() {
+    try {
+      setConnecting(true);
 
       const res = await fetch(
-        "/api/conversation/create",
-        {
-          method: "POST",
-
-          headers: {
-            "Content-Type":
-              "application/json",
-          },
-
-          body: JSON.stringify({
-            workspaceId,
-          }),
-        }
+        `/api/conversation/list?workspaceId=${workspaceId}`
       );
 
       const data = await res.json();
 
-      if (data?.id) {
-        setConversationId(data.id);
-
-        if (
-          Array.isArray(
-            data.messages
-          )
-        ) {
-          setMessages(
-            data.messages
-          );
-        }
+      if (!Array.isArray(data)) {
+        setConnecting(false);
+        return;
       }
 
+      setConversations(data);
+
+      //
+      // LOAD MOST RECENT CHAT
+      //
+      if (data.length > 0) {
+        const latest =
+          data[0];
+
+        setConversationId(
+          latest.id
+        );
+
+        await loadMessages(
+          latest.id
+        );
+      }
+    } catch (error) {
+      console.error(error);
+
+      setError(
+        "Failed loading chats."
+      );
+    } finally {
       setConnecting(false);
     }
+  }
 
-    init();
-  }, [workspaceId]);
+  init();
+}, [workspaceId]);
 
   //
   // SEND MESSAGE
@@ -235,20 +248,19 @@ export default function ChatPage({
     const currentMessage =
       message.trim();
 
-    setError("");
     setLoading(true);
 
-    //
-    // OPTIMISTIC UI
-    //
-    const userMessage = {
-      role: "user",
-      content: currentMessage,
-    };
+    setError("");
 
+    //
+    // OPTIMISTIC USER MESSAGE
+    //
     setMessages((prev) => [
       ...prev,
-      userMessage,
+      {
+        role: "user",
+        content: currentMessage,
+      },
     ]);
 
     setMessage("");
@@ -283,27 +295,36 @@ export default function ChatPage({
             "Failed sending message."
         );
 
-        setLoading(false);
-
         return;
       }
 
       //
-      // ADD AI MESSAGE
+      // AI MESSAGE
       //
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content:
-            data.message ||
-            "No response.",
-        },
-      ]);
+      const assistantMessage = {
+  id:
+    data.messageId ||
+    crypto.randomUUID(),
 
-      //
-      // REFRESH THREADS
-      //
+  role: "assistant",
+
+  content:
+    data.message ||
+    "No response.",
+
+  sources:
+    Array.isArray(
+      data.sources
+    )
+      ? data.sources
+      : [],
+};
+
+setMessages((prev) => [
+  ...prev,
+  assistantMessage,
+]);
+
       await loadConversations();
     } catch (error) {
       console.error(error);
@@ -334,12 +355,12 @@ export default function ChatPage({
     <main
       style={{
         height: "100vh",
-        overflow: "hidden",
         display: "flex",
-        background: "#e5e7eb",
+        overflow: "hidden",
+        background: "#f8fafc",
       }}
     >
-      {/* THREAD SIDEBAR */}
+      {/* SIDEBAR */}
 
       <ConversationSidebar
         conversations={
@@ -347,6 +368,9 @@ export default function ChatPage({
         }
         activeConversationId={
           conversationId
+        }
+        onNewChat={
+          createNewChat
         }
         onSelect={async (
           conversation
@@ -359,307 +383,479 @@ export default function ChatPage({
             conversation.id
           );
         }}
-        onNewChat={
-          createNewChat
-        }
       />
 
-      {/* CHAT SECTION */}
+      {/* MAIN CHAT */}
 
       <section
         style={{
           flex: 1,
-          height: "100vh",
           display: "flex",
           flexDirection: "column",
-          background: "#fff",
+          height: "100vh",
+          background:
+            "linear-gradient(to bottom, #ffffff, #f8fafc)",
         }}
       >
+        {/* HEADER */}
+
+        <div
+          style={{
+            height: 72,
+            borderBottom:
+              "1px solid #e2e8f0",
+            display: "flex",
+            alignItems: "center",
+            padding: "0 28px",
+            background:
+              "rgba(255,255,255,0.8)",
+            backdropFilter:
+              "blur(12px)",
+            flexShrink: 0,
+          }}
+        >
+          <div>
+            <div
+              style={{
+                fontSize: 18,
+                fontWeight: 700,
+                color: "#0f172a",
+              }}
+            >
+              NeuraOne AI
+            </div>
+
+            <div
+              style={{
+                fontSize: 13,
+                color: "#64748b",
+                marginTop: 2,
+              }}
+            >
+              Workspace Intelligence
+            </div>
+          </div>
+        </div>
+
         {/* MESSAGES */}
 
         <div
           style={{
             flex: 1,
             overflowY: "auto",
-            padding: 28,
-            minHeight: 0,
+            padding:
+              "40px 24px 140px",
           }}
         >
-          {messages.length === 0 &&
-            !connecting && (
-              <div
-                style={{
-                  height: "100%",
-                  display: "flex",
-                  alignItems:
-                    "center",
-                  justifyContent:
-                    "center",
-                  flexDirection:
-                    "column",
-                  textAlign:
-                    "center",
-                }}
-              >
-                <h1
-                  style={{
-                    fontSize: 52,
-                    fontWeight: 700,
-                    letterSpacing:
-                      "-2px",
-                    marginBottom: 16,
-                  }}
-                >
-                  NeuraOne AI
-                </h1>
-
-                <p
-                  style={{
-                    color: "#64748b",
-                    fontSize: 18,
-                  }}
-                >
-                  Ask questions about
-                  your workspace
-                </p>
-              </div>
-            )}
-
-          {connecting && (
-            <div
-              style={{
-                height: "100%",
-                display: "flex",
-                alignItems:
-                  "center",
-                justifyContent:
-                  "center",
-                color: "#64748b",
-              }}
-            >
-              Connecting...
-            </div>
-          )}
-
-          {messages.map((m, i) => {
-            const isUser =
-              m.role === "user";
-
-            return (
-              <div
-                key={i}
-                style={{
-                  display: "flex",
-                  justifyContent:
-                    isUser
-                      ? "flex-end"
-                      : "flex-start",
-
-                  marginBottom: 24,
-                }}
-              >
+          <div
+            style={{
+              maxWidth: 920,
+              margin: "0 auto",
+            }}
+          >
+            {messages.length ===
+              0 &&
+              !connecting && (
                 <div
                   style={{
-                    maxWidth: "72%",
-
-                    background:
-                      isUser
-                        ? "#0f172a"
-                        : "#f1f5f9",
-
-                    color: isUser
-                      ? "#fff"
-                      : "#0f172a",
-
-                    borderRadius: 22,
-
-                    padding:
-                      "18px 20px",
-
-                    lineHeight: 1.8,
-
-                    whiteSpace:
-                      "pre-wrap",
-
-                    fontSize: 15,
-
-                    boxShadow:
-                      "0 1px 3px rgba(0,0,0,0.06)",
+                    paddingTop: 120,
+                    textAlign:
+                      "center",
                   }}
                 >
                   <div
                     style={{
-                      fontSize: 13,
-                      fontWeight: 700,
-                      marginBottom: 8,
-                      opacity: 0.7,
+                      width: 90,
+                      height: 90,
+                      borderRadius:
+                        28,
+                      background:
+                        "#0f172a",
+                      display: "flex",
+                      alignItems:
+                        "center",
+                      justifyContent:
+                        "center",
+                      margin:
+                        "0 auto 24px",
                     }}
                   >
-                    {isUser
-                      ? "You"
-                      : "NeuraOne"}
+                    <Sparkles
+                      color="white"
+                      size={42}
+                    />
                   </div>
 
-                  {m.content}
-                </div>
-              </div>
-            );
-          })}
+                  <h1
+                    style={{
+                      fontSize: 52,
+                      fontWeight: 800,
+                      marginBottom: 12,
+                      letterSpacing:
+                        "-2px",
+                    }}
+                  >
+                    NeuraOne
+                  </h1>
 
-          {loading && (
+                  <p
+                    style={{
+                      color: "#64748b",
+                      fontSize: 18,
+                    }}
+                  >
+                    AI workspace memory
+                    with semantic
+                    retrieval
+                  </p>
+                </div>
+              )}
+
+            {messages.map((m, index) => {
+  const isUser =
+    m.role === "user";
+
+  return (
+    <div
+      key={m.id || index}
+      style={{
+        marginBottom: 42,
+      }}
+    >
+      {/* USER MESSAGE */}
+
+      {isUser ? (
+        <div
+          style={{
+            display: "flex",
+            justifyContent:
+              "flex-end",
+          }}
+        >
+          <div
+            style={{
+              maxWidth: "72%",
+            }}
+          >
             <div
               style={{
-                display: "flex",
-                justifyContent:
-                  "flex-start",
+                fontSize: 13,
+                fontWeight: 700,
+                color: "#64748b",
+                marginBottom: 10,
+                textAlign: "right",
               }}
             >
+              You
+            </div>
+
+            <div
+              style={{
+                background:
+                  "#eef2ff",
+
+                color: "#0f172a",
+
+                borderRadius: 24,
+
+                padding:
+                  "18px 22px",
+
+                fontSize: 15,
+
+                lineHeight: 1.8,
+
+                whiteSpace:
+                  "pre-wrap",
+
+                border:
+                  "1px solid #dbeafe",
+              }}
+            >
+              {m.content}
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* AI MESSAGE */
+        <div
+          style={{
+            maxWidth: "90%",
+          }}
+        >
+          <div
+            style={{
+              fontSize: 13,
+              fontWeight: 700,
+              color: "#64748b",
+              marginBottom: 12,
+            }}
+          >
+            NeuraOne
+          </div>
+
+          {/* AI TEXT */}
+
+          <div
+            style={{
+              fontSize: 15,
+
+              lineHeight: 1.95,
+
+              color: "#0f172a",
+
+              whiteSpace:
+                "pre-wrap",
+            }}
+          >
+            {m.content}
+          </div>
+
+          {/* SOURCES */}
+
+          {!isUser &&
+            Array.isArray(
+              m.sources
+            ) &&
+            m.sources.length >
+              0 && (
               <div
                 style={{
-                  background:
-                    "#f1f5f9",
-
-                  borderRadius: 20,
-
-                  padding:
-                    "14px 18px",
-
-                  color: "#64748b",
-
-                  fontSize: 14,
+                  marginTop: 26,
                 }}
               >
-                NeuraOne is thinking...
-              </div>
-            </div>
-          )}
+                <div
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 700,
+                    color:
+                      "#64748b",
+                    marginBottom: 14,
+                  }}
+                >
+                  Sources
+                </div>
 
-          <div ref={bottomRef} />
+                <div
+                  style={{
+                    display:
+                      "grid",
+                    gap: 14,
+                  }}
+                >
+                  {m.sources.map(
+                    (
+                      source,
+                      idx
+                    ) => (
+                      <div
+                        key={
+                      source.noteId ||
+                      source.id ||
+                      idx
+                      }
+                        style={{
+                          border:
+                            "1px solid #e2e8f0",
+
+                          borderRadius:
+                            22,
+
+                          background:
+                            "#ffffff",
+
+                          padding:
+                            "18px",
+
+                          boxShadow:
+                            "0 1px 2px rgba(0,0,0,0.03)",
+                        }}
+                      >
+                        <SourceCard
+                         source={source}
+                         workspaceId={workspaceId}
+                        />
+                      </div>
+                    )
+                  )}
+                </div>
+              </div>
+            )}
+        </div>
+      )}
+    </div>
+  );
+})}
+
+            {loading && (
+              <div
+                style={{
+                  display: "flex",
+                  gap: 14,
+                }}
+              >
+                <div
+                  style={{
+                    width: 42,
+                    height: 42,
+                    borderRadius: 14,
+                    background:
+                      "#e2e8f0",
+                    display: "flex",
+                    alignItems:
+                      "center",
+                    justifyContent:
+                      "center",
+                  }}
+                >
+                  <Bot size={18} />
+                </div>
+
+                <div
+                  style={{
+                    background:
+                      "#ffffff",
+                    border:
+                      "1px solid #e2e8f0",
+                    borderRadius: 22,
+                    padding:
+                      "18px 20px",
+                    color: "#64748b",
+                  }}
+                >
+                  Thinking...
+                </div>
+              </div>
+            )}
+
+            <div ref={bottomRef} />
+          </div>
         </div>
 
         {/* INPUT */}
 
         <div
           style={{
-            borderTop:
-              "1px solid #e2e8f0",
-
-            padding: 20,
-
-            background: "#fff",
-
+            position: "sticky",
+            bottom: 0,
+            padding:
+              "18px 24px 26px",
+            background:
+              "linear-gradient(to top, #f8fafc 80%, transparent)",
             flexShrink: 0,
           }}
         >
-          {error && (
-            <div
-              style={{
-                marginBottom: 12,
-
-                padding:
-                  "12px 14px",
-
-                borderRadius: 12,
-
-                border:
-                  "1px solid #fecaca",
-
-                background:
-                  "#fef2f2",
-
-                color: "#991b1b",
-
-                fontSize: 14,
-              }}
-            >
-              {error}
-            </div>
-          )}
-
           <div
             style={{
-              display: "flex",
-              gap: 12,
-              alignItems:
-                "flex-end",
+              maxWidth: 920,
+              margin: "0 auto",
             }}
           >
-            <textarea
-              value={message}
-              onChange={(e) =>
-                setMessage(
-                  e.target.value
-                )
-              }
-              onKeyDown={
-                handleKeyDown
-              }
-              placeholder="Ask anything..."
-              rows={1}
+            {error && (
+              <div
+                style={{
+                  marginBottom: 14,
+                  background:
+                    "#fef2f2",
+                  border:
+                    "1px solid #fecaca",
+                  color: "#991b1b",
+                  padding:
+                    "12px 14px",
+                  borderRadius: 14,
+                  fontSize: 14,
+                }}
+              >
+                {error}
+              </div>
+            )}
+
+            <div
               style={{
-                flex: 1,
+                background:
+                  "rgba(255,255,255,0.9)",
+
+                backdropFilter:
+                  "blur(12px)",
 
                 border:
                   "1px solid #dbe4ee",
 
-                borderRadius: 16,
+                borderRadius: 28,
 
-                padding: 16,
+                padding: 14,
 
-                outline: "none",
+                display: "flex",
 
-                resize: "none",
+                alignItems:
+                  "flex-end",
 
-                fontSize: 15,
+                gap: 12,
 
-                minHeight: 58,
-
-                maxHeight: 180,
-
-                overflowY: "auto",
-
-                fontFamily:
-                  "inherit",
-              }}
-            />
-
-            <button
-              onClick={
-                sendMessage
-              }
-              disabled={
-                loading ||
-                connecting
-              }
-              style={{
-                height: 58,
-
-                padding:
-                  "0 24px",
-
-                border: "none",
-
-                borderRadius: 16,
-
-                background:
-                  loading
-                    ? "#94a3b8"
-                    : "#000",
-
-                color: "#fff",
-
-                fontWeight: 600,
-
-                cursor:
-                  loading
-                    ? "not-allowed"
-                    : "pointer",
+                boxShadow:
+                  "0 8px 30px rgba(15,23,42,0.06)",
               }}
             >
-              {loading
-                ? "..."
-                : "Send"}
-            </button>
+              <textarea
+                value={message}
+                onChange={(e) =>
+                  setMessage(
+                    e.target.value
+                  )
+                }
+                onKeyDown={
+                  handleKeyDown
+                }
+                rows={1}
+                placeholder="Ask anything about your workspace..."
+                style={{
+                  flex: 1,
+                  border: "none",
+                  outline: "none",
+                  resize: "none",
+                  background:
+                    "transparent",
+                  fontSize: 16,
+                  lineHeight: 1.7,
+                  padding:
+                    "10px 14px",
+                  maxHeight: 220,
+                  minHeight: 28,
+                  fontFamily:
+                    "inherit",
+                }}
+              />
+
+              <button
+                onClick={
+                  sendMessage
+                }
+                disabled={
+                  loading ||
+                  connecting
+                }
+                style={{
+                  width: 52,
+                  height: 52,
+                  borderRadius: 18,
+                  border: "none",
+                  background:
+                    "#0f172a",
+                  color: "white",
+                  cursor:
+                    "pointer",
+                  display: "flex",
+                  alignItems:
+                    "center",
+                  justifyContent:
+                    "center",
+                }}
+              >
+                <ArrowUp
+                  size={18}
+                />
+              </button>
+            </div>
           </div>
         </div>
       </section>
