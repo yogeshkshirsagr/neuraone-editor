@@ -1,101 +1,289 @@
 import { NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
-import OpenAI from "openai";
 
 import prisma from "@/lib/prisma";
-import { createEmbedding } from "@/lib/embeddings";
+import { runAgent } from "@/lib/agent/executor";
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
+function createTopicHints(message) {
+  return (message || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((token) => token.length >= 4)
+    .slice(0, 12);
+}
+
+function streamEvent(
+  controller,
+  encoder,
+  event
+) {
+  controller.enqueue(
+    encoder.encode(
+      `${JSON.stringify(event)}\n`
+    )
+  );
+}
+
+async function loadConversation({
+  conversationId,
+  workspaceId,
+  userId,
+}) {
+  return prisma.conversation.findFirst({
+    where: {
+      id: conversationId,
+      workspaceId,
+      userId,
+    },
+
+    select: {
+      id: true,
+      title: true,
+      memorySummary: true,
+      workspaceId: true,
+
+      workspace: {
+        select: {
+          name: true,
+        },
+      },
+    },
+  });
+}
+
+async function saveUserMessage({
+  conversationId,
+  message,
+}) {
+  return prisma.chatMessage.create({
+    data: {
+      conversationId,
+
+      role: "user",
+
+      content: message,
+
+      sources: [],
+    },
+
+    select: {
+      id: true,
+    },
+  });
+}
+
+async function saveAssistantResult({
+  conversation,
+  message,
+  result,
+}) {
+  const savedAssistantMessage =
+    await prisma.chatMessage.create({
+      data: {
+        conversationId:
+          conversation.id,
+
+        role: "assistant",
+
+        content: result.message,
+
+        sources: result.sources,
+      },
+
+      select: {
+        id: true,
+      },
+    });
+
+  await prisma.chatToolExecution.updateMany({
+    where: {
+      id: {
+        in: result.executions.map(
+          (execution) =>
+            execution.id
+        ),
+      },
+    },
+
+    data: {
+      messageId:
+        savedAssistantMessage.id,
+    },
+  });
+
+  const topics =
+    createTopicHints(message);
+
+  await prisma.conversation.update({
+    where: {
+      id: conversation.id,
+    },
+
+    data: {
+      title:
+        conversation.title ===
+        "New Chat"
+          ? message
+              .replace(/\s+/g, " ")
+              .slice(0, 48) ||
+            "New Chat"
+          : conversation.title,
+
+      lastMessage: message,
+
+      memorySummary:
+        result.message.slice(0, 1200),
+
+      discussedNotes:
+        result.sources
+          .map((item) => item.title)
+          .filter(Boolean),
+
+      activeTopics: topics,
+
+      lastAIState:
+        "Executed workspace agent",
+
+      updatedAt: new Date(),
+    },
+  });
+
+  const executions =
+    await prisma.chatToolExecution.findMany(
+      {
+        where: {
+          messageId:
+            savedAssistantMessage.id,
+        },
+
+        orderBy: {
+          createdAt: "asc",
+        },
+      }
+    );
+
+  return {
+    messageId:
+      savedAssistantMessage.id,
+
+    executions: executions.map(
+      (execution) => ({
+        id: execution.id,
+
+        toolName:
+          execution.toolName,
+
+        status: execution.status,
+
+        label: execution.label,
+
+        description:
+          execution.description,
+
+        summary:
+          execution.output
+            ?.summary || null,
+
+        startedAt:
+          execution.startedAt,
+
+        completedAt:
+          execution.completedAt,
+      })
+    ),
+  };
+}
 
 export async function POST(req) {
   try {
-    //
-    // AUTH
-    //
-    const { userId } = await auth();
+    const { userId } =
+      await auth();
 
     if (!userId) {
       return NextResponse.json(
         {
           error: "Unauthorized",
         },
+
         {
           status: 401,
         }
       );
     }
 
-    //
-    // BODY
-    //
     const body = await req.json();
 
     const {
       message,
       workspaceId,
+
       conversationId,
+
+      stream = false,
     } = body;
 
-    //
-    // VALIDATION
-    //
-    if (
-      !message ||
-      !workspaceId ||
-      !conversationId
-    ) {
+    // ONLY message + workspace required now
+
+    if (!message || !workspaceId) {
       return NextResponse.json(
         {
           error:
             "Missing required fields",
         },
+
         {
           status: 400,
         }
       );
     }
 
-    //
-    // VERIFY WORKSPACE
-    //
-    const workspace =
-      await prisma.workspace.findFirst({
-        where: {
-          id: workspaceId,
-          ownerId: userId,
-        },
-      });
+    // =====================================
+    // CREATE CONVERSATION AUTOMATICALLY
+    // =====================================
 
-    if (!workspace) {
-      return NextResponse.json(
-        {
-          error:
-            "Workspace not found",
-        },
-        {
-          status: 404,
-        }
-      );
+    let activeConversationId =
+      conversationId;
+
+    let conversation = null;
+
+    // NEW CHAT
+    if (!activeConversationId) {
+      const createdConversation =
+        await prisma.conversation.create(
+          {
+            data: {
+              workspaceId,
+
+              userId,
+
+              title:
+                message.slice(0, 48) ||
+                "New Chat",
+
+              lastMessage: message,
+            },
+
+            select: {
+              id: true,
+            },
+          }
+        );
+
+      activeConversationId =
+        createdConversation.id;
     }
 
-    //
-    // VERIFY CONVERSATION
-    //
-    const conversation =
-      await prisma.conversation.findFirst({
-        where: {
-          id: conversationId,
-          workspaceId,
-          userId,
-        },
+    // LOAD CONVERSATION
 
-        select: {
-          id: true,
-          title: true,
-          memorySummary: true,
-        },
+    conversation =
+      await loadConversation({
+        conversationId:
+          activeConversationId,
+
+        workspaceId,
+
+        userId,
       });
 
     if (!conversation) {
@@ -104,505 +292,187 @@ export async function POST(req) {
           error:
             "Conversation not found",
         },
+
         {
           status: 404,
         }
       );
     }
 
-    //
-    // SAVE USER MESSAGE
-    //
-    await prisma.chatMessage.create({
-      data: {
-        conversationId,
-        role: "user",
-        content: message,
-        sources: [],
-      },
-    });
+    // =====================================
+    // NORMAL RESPONSE
+    // =====================================
 
-    //
-    // NORMALIZED QUERY
-    //
-    const normalizedMessage =
-      message.toLowerCase();
+    if (!stream) {
+      const userMessage =
+        await saveUserMessage({
+          conversationId:
+            activeConversationId,
 
-    //
-    // DETECT LIST QUESTIONS
-    //
-    const isListQuery =
-      normalizedMessage.includes(
-        "which notes"
-      ) ||
-      normalizedMessage.includes(
-        "related notes"
-      ) ||
-      normalizedMessage.includes(
-        "show notes"
-      ) ||
-      normalizedMessage.includes(
-        "mention"
-      ) ||
-      normalizedMessage.includes(
-        "list notes"
-      );
+          message,
+        });
 
-    //
-    // KEYWORDS
-    //
-    const keywords =
-      normalizedMessage
-        .replace(/[^\w\s]/g, "")
-        .split(" ")
-        .filter(
-          (w) => w.length > 3
-        );
+      const result =
+        await runAgent({
+          message,
 
-    //
-    // QUERY EMBEDDING
-    //
-    const queryEmbedding =
-      await createEmbedding(message);
+          workspaceId,
 
-    //
-    // VECTOR SEARCH
-    //
-    let retrievedChunks = [];
+          userId,
 
-    try {
-      retrievedChunks =
-        await prisma.$queryRawUnsafe(
-          `
-          SELECT
-            nc.id,
-            nc.content,
-            nc."chunkIndex",
+          conversation,
 
-            n.id as "noteId",
-            n.title,
-            n.summary,
-            n."aiSummary",
-            n.type,
-            n."folderId",
-            n."workspaceId",
+          userMessageId:
+            userMessage.id,
+        });
 
-            f.name as "folderName",
+      const saved =
+        await saveAssistantResult({
+          conversation,
 
-            1 - (
-              nc.embedding <=> $1::vector
-            ) AS similarity
+          message,
 
-          FROM "NoteChunk" nc
-
-          JOIN "Note" n
-            ON nc."noteId" = n.id
-
-          LEFT JOIN "Folder" f
-            ON n."folderId" = f.id
-
-          WHERE
-            nc."workspaceId" = $2
-            AND nc.embedding IS NOT NULL
-
-          ORDER BY
-            nc.embedding <=> $1::vector
-
-          LIMIT 15
-          `,
-          `[${queryEmbedding.join(",")}]`,
-          workspaceId
-        );
-
-    } catch (vectorError) {
-      console.error(
-        "VECTOR SEARCH ERROR:",
-        vectorError
-      );
-    }
-
-    //
-    // FILTER LOW RELEVANCE
-    //
-    retrievedChunks =
-      retrievedChunks.filter(
-        (chunk) =>
-          Number(
-            chunk.similarity || 0
-          ) > 0.55
-      );
-
-    //
-    // STRICT FILTER
-    // FOR NOTE LIST QUERIES
-    //
-    if (isListQuery) {
-      const usefulKeywords =
-        keywords.filter(
-          (k) =>
-            ![
-              "which",
-              "notes",
-              "related",
-              "show",
-              "mention",
-              "list",
-              "about",
-            ].includes(k)
-        );
-
-      retrievedChunks =
-        retrievedChunks.filter(
-          (chunk) => {
-            const combined =
-              `
-${chunk.title || ""}
-${chunk.summary || ""}
-${chunk.aiSummary || ""}
-${chunk.content || ""}
-`
-                .toLowerCase();
-
-            return usefulKeywords.some(
-              (keyword) =>
-                combined.includes(
-                  keyword
-                )
-            );
-          }
-        );
-    }
-
-    //
-    // MERGE CHUNKS INTO NOTES
-    //
-    const noteMap = new Map();
-
-    retrievedChunks.forEach(
-      (chunk) => {
-        if (
-          !noteMap.has(
-            chunk.noteId
-          )
-        ) {
-          noteMap.set(
-            chunk.noteId,
-            {
-              id: chunk.noteId,
-
-              title:
-                chunk.title,
-
-              summary:
-                chunk.summary,
-
-              aiSummary:
-                chunk.aiSummary,
-
-              type:
-                chunk.type ||
-                "Knowledge",
-
-              folderId:
-                chunk.folderId,
-
-              folderName:
-                chunk.folderName ||
-                "General",
-
-              workspaceId:
-                chunk.workspaceId,
-
-              content:
-                chunk.content,
-
-              similarity:
-                Number(
-                  chunk.similarity
-                ),
-            }
-          );
-        }
-      }
-    );
-
-    //
-    // FINAL NOTES
-    //
-    const retrievedNotes =
-      Array.from(
-        noteMap.values()
-      ).slice(0, 5);
-
-    //
-    // NO MATCH
-    //
-    if (
-      retrievedNotes.length === 0
-    ) {
-      const fallback =
-        "I could not find relevant information in your workspace notes.";
-
-      await prisma.chatMessage.create({
-        data: {
-          conversationId,
-          role: "assistant",
-          content: fallback,
-          sources: [],
-        },
-      });
+          result,
+        });
 
       return NextResponse.json({
         success: true,
-        message: fallback,
-        sources: [],
+
+        conversationId:
+          activeConversationId,
+
+        message: result.message,
+
+        messageId:
+          saved.messageId,
+
+        sources: result.sources,
+
+        executions:
+          saved.executions,
       });
     }
 
-    //
-    // CONTEXT
-    //
-    const context =
-      retrievedNotes
-        .map((note) => {
-          return `
-TITLE:
-${note.title}
+    // =====================================
+    // STREAMING RESPONSE
+    // =====================================
 
-FOLDER:
-${note.folderName}
+    const encoder =
+      new TextEncoder();
 
-SUMMARY:
-${note.summary || note.aiSummary || ""}
+    const readable =
+      new ReadableStream({
+        async start(controller) {
+          try {
+            const userMessage =
+              await saveUserMessage({
+                conversationId:
+                  activeConversationId,
 
-CONTENT:
-${String(
-  note.content || ""
-)
-  .replace(/<[^>]*>/g, "")
-  .slice(0, 1800)}
-`;
-        })
-        .join(
-          "\n\n------------------\n\n"
-        );
+                message,
+              });
 
-    //
-    // CHAT HISTORY
-    //
-    const history =
-      await prisma.chatMessage.findMany({
-        where: {
-          conversationId,
-        },
+            streamEvent(
+              controller,
+              encoder,
+              {
+                type: "user_saved",
 
-        orderBy: {
-          createdAt: "asc",
-        },
+                messageId:
+                  userMessage.id,
 
-        take: 6,
+                conversationId:
+                  activeConversationId,
+              }
+            );
 
-        select: {
-          role: true,
-          content: true,
-        },
-      });
+            const result =
+              await runAgent({
+                message,
 
-    //
-    // AI COMPLETION
-    //
-    const completion =
-      await openai.chat.completions.create({
-        model: "gpt-4.1-mini",
+                workspaceId,
 
-        temperature: 0.1,
+                userId,
 
-        messages: [
-          {
-            role: "system",
+                conversation,
 
-            content: `
-You are NeuraOne AI.
+                userMessageId:
+                  userMessage.id,
 
-You answer ONLY from workspace knowledge.
+                onEvent: async (
+                  event
+                ) =>
+                  streamEvent(
+                    controller,
+                    encoder,
+                    event
+                  ),
+              });
 
-STRICT RULES:
+            const saved =
+              await saveAssistantResult({
+                conversation,
 
-1. Never hallucinate notes.
+                message,
 
-2. Never mention notes not present in context.
+                result,
+              });
 
-3. Use ONLY relevant notes.
+            streamEvent(
+              controller,
+              encoder,
+              {
+                type: "final",
 
-4. If user asks:
-- which notes
-- related notes
-- mention notes
-- show notes
+                success: true,
 
-Return ONLY matching notes.
+                conversationId:
+                  activeConversationId,
 
-5. Never summarize unrelated notes.
+                message:
+                  result.message,
 
-6. Keep responses concise.
+                messageId:
+                  saved.messageId,
 
-7. If answer unavailable say:
-"I could not find that in workspace notes."
+                sources:
+                  result.sources,
 
-WORKSPACE:
-${workspace.name}
+                executions:
+                  saved.executions,
+              }
+            );
+          } catch (error) {
+            console.error(
+              "CHAT STREAM ERROR:",
+              error
+            );
 
-MEMORY:
-${conversation.memorySummary || ""}
+            streamEvent(
+              controller,
+              encoder,
+              {
+                type: "error",
 
-WORKSPACE NOTES:
-${context}
-`,
-          },
-
-          ...history.map((m) => ({
-            role: m.role,
-            content: m.content,
-          })),
-
-          {
-            role: "user",
-            content: message,
-          },
-        ],
-      });
-
-    //
-    // AI MESSAGE
-    //
-    const aiMessage =
-      completion?.choices?.[0]
-        ?.message?.content ||
-      "I could not generate a response.";
-
-    //
-    // FILTER SOURCES
-    //
-    const cleanSources =
-      retrievedNotes
-        .filter((note) => {
-          const lower =
-            aiMessage.toLowerCase();
-
-          return (
-            lower.includes(
-              note.title.toLowerCase()
-            ) ||
-            Number(
-              note.similarity
-            ) > 0.82
-          );
-        })
-        .slice(0, 4)
-        .map((note) => ({
-          noteId: note.id,
-
-          folderId:
-            note.folderId,
-
-          workspaceId:
-            note.workspaceId,
-
-          title:
-            note.title,
-
-          folderName:
-            note.folderName,
-
-          type:
-            note.type,
-
-          similarity:
-            Number(
-              note.similarity
-            ).toFixed(3),
-
-          preview: String(
-            note.summary ||
-              note.content ||
-              ""
-          )
-            .replace(/\n/g, " ")
-            .slice(0, 220),
-        }));
-
-    //
-    // SAVE AI MESSAGE
-    //
-    await prisma.chatMessage.create({
-      data: {
-        conversationId,
-        role: "assistant",
-        content: aiMessage,
-        sources: cleanSources,
-      },
-    });
-
-    //
-    // UPDATE MEMORY
-    //
-    await prisma.conversation.update({
-      where: {
-        id: conversationId,
-      },
-
-      data: {
-        lastMessage: message,
-
-        memorySummary:
-          aiMessage.slice(
-            0,
-            1200
-          ),
-
-        discussedNotes:
-          cleanSources.map(
-            (s) => s.title
-          ),
-
-        activeTopics: keywords,
-
-        lastAIState:
-          "Answered workspace question",
-      },
-    });
-
-    //
-    // AUTO TITLE
-    //
-    if (
-      conversation.title ===
-      "New Chat"
-    ) {
-      await prisma.conversation.update({
-        where: {
-          id: conversationId,
-        },
-
-        data: {
-          title:
-            message
-              .replace(/\n/g, " ")
-              .slice(0, 42) ||
-            "New Chat",
+                error:
+                  "Chat is unavailable right now.",
+              }
+            );
+          } finally {
+            controller.close();
+          }
         },
       });
-    }
 
-    //
-    // RESPONSE
-    //
-    return NextResponse.json({
-      success: true,
-      message: aiMessage,
-      sources: cleanSources,
+    return new Response(readable, {
+      headers: {
+        "Content-Type":
+          "application/x-ndjson; charset=utf-8",
+
+        "Cache-Control":
+          "no-cache, no-transform",
+      },
     });
-
   } catch (error) {
     console.error(
       "CHAT ERROR:",
@@ -614,6 +484,7 @@ ${context}
         error:
           "Chat is unavailable right now.",
       },
+
       {
         status: 500,
       }

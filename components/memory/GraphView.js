@@ -14,23 +14,17 @@ function getNodeColor(type) {
     case "note":
       return "#10b981"; // emerald
 
-    case "idea":
-      return "#8b5cf6"; // violet
-
-    case "research":
+    case "document":
       return "#0ea5e9"; // sky blue
 
-    case "memory":
+    case "image":
       return "#f59e0b"; // amber
+
+    case "link":
+      return "#8b5cf6"; // violet
 
     case "task":
       return "#ef4444"; // red
-
-    case "meeting":
-      return "#ec4899"; // pink
-
-    case "journal":
-      return "#6366f1"; // indigo
 
     //
     // FUTURE TYPES
@@ -51,7 +45,6 @@ function getNodeColor(type) {
 
 export default function GraphView({
   workspaceId,
-  activeFolder,
 }) {
   const router = useRouter();
 
@@ -90,6 +83,7 @@ export default function GraphView({
   //
   useEffect(() => {
     let cancelled = false;
+    let cleanupResize = null;
 
     async function initGraph() {
       const ForceGraph =
@@ -104,23 +98,24 @@ export default function GraphView({
       ) {
         return;
       }
+      const containerEl = containerRef.current;
 
       //
       // CLEAR OLD GRAPH
       //
-      containerRef.current.innerHTML =
+      containerEl.innerHTML =
         "";
 
       //
       // CREATE GRAPH
       //
       const graph = ForceGraph()(
-        containerRef.current
+        containerEl
       )
         //
         // CANVAS
         //
-        .backgroundColor("#fcfcfd")
+        .backgroundColor("#ffffff")
 
         //
         // DATA
@@ -142,10 +137,10 @@ export default function GraphView({
         //
         // LINK STYLE
         //
-        .linkWidth(1.2)
+        .linkWidth(1.5)
 
         .linkColor(() =>
-          "rgba(120,120,120,0.18)"
+          "rgba(37, 99, 235, 0.15)"
         )
 
         //
@@ -266,7 +261,7 @@ export default function GraphView({
           //
           setTimeout(() => {
             router.push(
-              `/workspace/${workspaceId}/memories/${activeFolder}/${node.id}`
+              `/workspace/${workspaceId}/memories/note/${node.id}`
             );
           }, 300);
         });
@@ -275,16 +270,16 @@ export default function GraphView({
       // RESPONSIVE SIZE
       //
       const updateSize = () => {
-        if (!containerRef.current)
+        if (!containerEl)
           return;
 
         graph
           .width(
-            containerRef.current
+            containerEl
               .clientWidth
           )
           .height(
-            containerRef.current
+            containerEl
               .clientHeight
           );
       };
@@ -295,18 +290,15 @@ export default function GraphView({
         "resize",
         updateSize
       );
-
-      graphRef.current = graph;
-
-      //
-      // CLEANUP
-      //
-      return () => {
+      cleanupResize = () => {
         window.removeEventListener(
           "resize",
           updateSize
         );
       };
+
+      graphRef.current = graph;
+
     }
 
     initGraph();
@@ -318,6 +310,8 @@ export default function GraphView({
 
       graphRef.current = null;
 
+      cleanupResize?.();
+
       if (containerRef.current) {
         containerRef.current.innerHTML =
           "";
@@ -327,7 +321,6 @@ export default function GraphView({
     graphData,
     router,
     workspaceId,
-    activeFolder,
   ]);
 
   return (
@@ -337,7 +330,7 @@ export default function GraphView({
         height: "100%",
         position: "relative",
         overflow: "hidden",
-        background: "#fcfcfd",
+        background: "linear-gradient(135deg, #ffffff 0%, #fafbfc 100%)",
       }}
     >
       {/* DOT GRID BACKGROUND */}
@@ -348,12 +341,12 @@ export default function GraphView({
           inset: 0,
 
           backgroundImage:
-            "radial-gradient(#d4d4d8 1px, transparent 1px)",
+            "radial-gradient(#e5e7eb 0.5px, transparent 0.5px)",
 
           backgroundSize:
-            "26px 26px",
+            "30px 30px",
 
-          opacity: 0.45,
+          opacity: 0.3,
 
           pointerEvents: "none",
         }}

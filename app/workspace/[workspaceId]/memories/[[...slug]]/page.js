@@ -11,53 +11,65 @@ export default async function MemoriesPage({ params }) {
     redirect("/sign-in");
   }
 
-  // slug parsing
   const { workspaceId, slug = [] } = await params;
 
-  const folderId = slug[0] || null;
-  const noteId = slug[1] || null;
+  let activeCollection = slug[0] || null;
+  const memoryItemId = slug[1] || null;
 
-  // fetch folders
-  const folders = await prisma.folder.findMany({
-    where: {
-      workspaceId,
+  const spaces = await prisma.space.findMany({
+    where: { workspaceId },
+    include: {
+      collections: {
+        include: {
+          _count: {
+            select: {
+              memoryItems: true,
+            },
+          },
+        },
+        orderBy: [{ name: "asc" }],
+      },
+      _count: {
+        select: {
+          memoryItems: true,
+          collections: true,
+        },
+      },
     },
-    orderBy: {
-      createdAt: "asc",
-    },
+    orderBy: [{ createdAt: "asc" }],
   });
 
-  // fetch notes
-  const notes = folderId
-    ? await prisma.note.findMany({
+  let activeMemoryItem = null;
+  if (memoryItemId) {
+    activeMemoryItem = await prisma.memoryItem.findFirst({
+      where: {
+        id: memoryItemId,
+        workspaceId,
+      },
+    });
+
+    if (activeMemoryItem?.collectionId) {
+      activeCollection = activeMemoryItem.collectionId;
+    }
+  }
+
+  const memoryItems = activeCollection
+    ? await prisma.memoryItem.findMany({
         where: {
           workspaceId,
-          folderId,
+          collectionId: activeCollection,
         },
-        orderBy: {
-          updatedAt: "desc",
-        },
+        orderBy: [{ isPinned: "desc" }, { updatedAt: "desc" }],
       })
     : [];
 
-  // fetch active note
-  const activeNote = noteId
-    ? await prisma.note.findFirst({
-        where: {
-          id: noteId,
-          workspaceId,
-        },
-      })
-    : null;
-
   return (
     <MemoriesClient
-      folders={folders}
-      notes={notes}
-      activeFolder={folderId}
-      activeNote={activeNote}
+      spaces={spaces}
+      memoryItems={memoryItems}
+      activeCollection={activeCollection}
+      activeMemoryItem={activeMemoryItem}
       workspaceId={workspaceId}
-      userId={userId}
     />
   );
 }

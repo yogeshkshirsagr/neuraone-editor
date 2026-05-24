@@ -9,206 +9,301 @@ datasource db {
 }
 
 model User {
-  id    String  @id @db.Text
-  email String? @unique
+  id              String            @id
+  email           String?           @unique
 
-  Conversations Conversation[]
-  memories      Memory[]
-  notes         Note[]
-  folders       Folder[]
-
-  ownedWorkspaces Workspace[] @relation("UserOwnedWorkspaces")
+  ownedWorkspaces Workspace[]       @relation("UserOwnedWorkspaces")
   memberships     WorkspaceMember[]
+
+  memoryItems     MemoryItem[]
+  memories        Memory[]
+
+  conversations   Conversation[]
 }
 
 model Workspace {
-  id        String   @id @default(uuid()) @db.Text
-  name      String
-  type      String
-  createdAt DateTime @default(now())
+  id          String   @id @default(uuid())
+  name        String
+  type        String
 
-  ownerId String @db.Text
+  ownerId     String
 
-  owner User @relation("UserOwnedWorkspaces", fields: [ownerId], references: [id])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  Conversations Conversation[]
-  folders       Folder[]
-  memories      Memory[]
-  notes         Note[]
-  members       WorkspaceMember[]
-  chunks        NoteChunk[]
+  owner        User              @relation("UserOwnedWorkspaces", fields: [ownerId], references: [id])
+
+  members      WorkspaceMember[]
+
+  spaces       Space[]
+  collections  Collection[]
+
+  memoryItems  MemoryItem[]
+  chunks       MemoryChunk[]
+
+  memories     Memory[]
+
+  conversations Conversation[]
 
   @@index([ownerId])
 }
 
 model WorkspaceMember {
-  id String @id @default(uuid()) @db.Text
+  id          String @id @default(uuid())
 
-  userId      String @db.Text
-  workspaceId String @db.Text
+  userId      String
+  workspaceId String
+
   role        String
 
-  user      User      @relation(fields: [userId], references: [id])
-  workspace Workspace @relation(fields: [workspaceId], references: [id])
+  user        User      @relation(fields: [userId], references: [id])
+
+  workspace   Workspace @relation(fields: [workspaceId], references: [id])
 
   @@unique([userId, workspaceId])
 }
 
-model Folder {
-  id String @id @default(uuid()) @db.Text
+model Space {
+  id          String   @id @default(uuid())
 
-  workspaceId String @db.Text
-  userId      String @db.Text
+  workspaceId String
 
-  name String
+  name        String
+  description String?
 
-  createdAt DateTime @default(now())
+  icon        String?
+  color       String?
 
-  workspace Workspace @relation(fields: [workspaceId], references: [id])
-  user      User      @relation(fields: [userId], references: [id])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  notes Note[]
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  collections Collection[]
+
+  memoryItems MemoryItem[]
 
   @@index([workspaceId])
-  @@index([userId])
 }
 
-model Note {
-  id String @id @default(uuid()) @db.Text
+model Collection {
+  id          String   @id @default(uuid())
 
-  workspaceId String  @db.Text
-  userId      String  @db.Text
-  folderId    String? @db.Text
+  workspaceId String
+  spaceId     String
 
-  title   String
-  content String @db.Text
+  name        String
+  description String?
 
-  type       String   @default("note")
-  tags       String[] @default([])
-  summary    String?  @db.Text
-  isPinned   Boolean  @default(false)
-  isArchived Boolean  @default(false)
+  icon        String?
 
-  aiSummary      String? @db.Text
-  embeddingReady Boolean @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  embedding Unsupported("vector(1536)")?
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  space       Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
 
-  folder    Folder?   @relation(fields: [folderId], references: [id])
-  user      User      @relation(fields: [userId], references: [id])
-  workspace Workspace @relation(fields: [workspaceId], references: [id])
+  memoryItems MemoryItem[]
 
-  chunks NoteChunk[]
+  @@index([workspaceId])
+  @@index([spaceId])
+}
 
-  outgoingRelations NoteRelation[] @relation("FromRelation")
-  incomingRelations NoteRelation[] @relation("ToRelation")
+model MemoryItem {
+  id              String   @id @default(uuid())
+
+  workspaceId     String
+  userId          String
+
+  spaceId         String?
+  collectionId    String?
+
+  title           String
+  content         String
+
+  summary         String?
+
+  type            String   @default("note")
+  // note | document | image | link | task | file
+
+  tags            String[] @default([])
+
+  coverImage      String?
+  fileUrl         String?
+  externalUrl     String?
+
+  isPinned        Boolean  @default(false)
+  isArchived      Boolean  @default(false)
+
+  embeddingReady  Boolean  @default(false)
+
+  indexedAt       DateTime?
+
+  embedding       Json?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user            User @relation(fields: [userId], references: [id])
+
+  workspace       Workspace @relation(fields: [workspaceId], references: [id])
+
+  space           Space? @relation(fields: [spaceId], references: [id], onDelete: SetNull)
+
+  collection      Collection? @relation(fields: [collectionId], references: [id], onDelete: SetNull)
+
+  chunks          MemoryChunk[]
+
+  outgoingRelations MemoryRelation[] @relation("FromRelation")
+
+  incomingRelations MemoryRelation[] @relation("ToRelation")
 
   @@index([workspaceId])
   @@index([userId])
-  @@index([folderId])
+  @@index([spaceId])
+  @@index([collectionId])
   @@index([type])
   @@index([isPinned])
 }
 
-model NoteChunk {
-  id String @id @default(cuid()) @db.Text
+model MemoryChunk {
+  id            String   @id @default(cuid())
 
-  noteId      String @db.Text
-  workspaceId String @db.Text
+  memoryItemId  String
+  workspaceId   String
 
-  note      Note      @relation(fields: [noteId], references: [id], onDelete: Cascade)
-  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  chunkIndex    Int
 
-  content String @db.Text
+  content       String
 
-  chunkIndex Int
-  tokenCount Int
+  tokenCount    Int
+  charCount     Int
 
-  embedding Unsupported("vector(1536)")?
+  embedding     Json?
 
-  metadata Json?
+  metadata      Json?
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  keywords      String[] @default([])
 
-  @@index([noteId])
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  memoryItem    MemoryItem @relation(fields: [memoryItemId], references: [id], onDelete: Cascade)
+
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([memoryItemId])
   @@index([workspaceId])
+  @@index([chunkIndex])
+  
 }
 
-model NoteRelation {
-  id String @id @default(uuid()) @db.Text
+model MemoryRelation {
+  id            String   @id @default(uuid())
 
-  fromNoteId String @db.Text
-  toNoteId   String @db.Text
+  fromMemoryId  String
+  toMemoryId    String
 
-  createdAt DateTime @default(now())
+  score         Float?
 
-  fromNote Note @relation("FromRelation", fields: [fromNoteId], references: [id], onDelete: Cascade)
-  toNote   Note @relation("ToRelation", fields: [toNoteId], references: [id], onDelete: Cascade)
+  createdAt     DateTime @default(now())
 
-  @@index([fromNoteId])
-  @@index([toNoteId])
+  fromMemory    MemoryItem @relation("FromRelation", fields: [fromMemoryId], references: [id], onDelete: Cascade)
+
+  toMemory      MemoryItem @relation("ToRelation", fields: [toMemoryId], references: [id], onDelete: Cascade)
+
+  @@index([fromMemoryId])
+  @@index([toMemoryId])
 }
 
 model Conversation {
-  id String @id @default(uuid()) @db.Text
+  id             String   @id @default(uuid())
 
-  workspaceId String @db.Text
-  userId      String @db.Text
+  workspaceId    String
+  userId         String
 
-  title       String
-  lastMessage String? @db.Text
-
-  memorySummary String? @db.Text
+  title          String
+  lastMessage    String?
 
   activeTopics   String[] @default([])
   discussedNotes String[] @default([])
 
-  lastAIState String? @db.Text
+  lastAIState    String?
+  memorySummary  String?
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
-  workspace Workspace @relation(fields: [workspaceId], references: [id])
-  user      User      @relation(fields: [userId], references: [id])
+  user           User @relation(fields: [userId], references: [id])
 
-  messages ChatMessage[] @relation("ConversationMessages")
+  workspace      Workspace @relation(fields: [workspaceId], references: [id])
+
+  messages       ChatMessage[] @relation("ConversationMessages")
+
+  toolExecutions ChatToolExecution[]
 
   @@index([workspaceId])
   @@index([userId])
 }
 
 model ChatMessage {
-  id String @id @default(uuid()) @db.Text
+  id             String   @id @default(uuid())
 
-  conversationId String @db.Text
+  conversationId String
 
-  role String
+  role           String
+  content        String
 
-  content String @db.Text
+  sources        Json?
 
-  sources Json?
-
-  createdAt DateTime @default(now())
+  createdAt      DateTime @default(now())
 
   conversation Conversation @relation("ConversationMessages", fields: [conversationId], references: [id], onDelete: Cascade)
-
+  
   @@index([conversationId])
+
+}
+
+model ChatToolExecution {
+  id             String   @id @default(cuid())
+
+  conversationId String
+  messageId      String?
+
+  toolName       String
+
+  status         String
+
+  label          String?
+  description    String?
+
+  input          Json?
+  output         Json?
+
+  startedAt      DateTime @default(now())
+  completedAt    DateTime?
+
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  
+  @@index([conversationId])
+  @@index([messageId])
+  @@index([status])
 }
 
 model Memory {
-  id String @id @default(uuid()) @db.Text
+  id            String   @id @default(uuid())
 
-  content String
+  content       String
 
-  userId      String @db.Text
-  workspaceId String @db.Text
+  userId        String
+  workspaceId   String
 
-  createdAt DateTime @default(now())
+  createdAt     DateTime @default(now())
 
-  user      User      @relation(fields: [userId], references: [id])
-  workspace Workspace @relation(fields: [workspaceId], references: [id])
+  user          User @relation(fields: [userId], references: [id])
+
+  workspace     Workspace @relation(fields: [workspaceId], references: [id])
 }

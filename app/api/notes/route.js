@@ -1,323 +1,480 @@
 import { NextResponse } from "next/server";
+import { auth } from "@clerk/nextjs/server";
+
 import prisma from "@/lib/prisma";
-
-import { chunkText } from "@/lib/chunkText";
-import { createEmbedding } from "@/lib/embeddings";
-
 import { buildNoteRelationships } from "@/lib/buildRelations";
+import { rebuildMemoryItemIndex } from "@/lib/memoryIndexing";
+import { hybridRetrieveNotes } from "@/lib/retrieval";
 
-//
-// =========================
-// GET NOTES
-// =========================
-//
+import {
+  createInitialMemoryContent,
+  getMemoryPreviewText,
+  MEMORY_TYPES,
+  serializeMemoryContent,
+} from "@/lib/memoryTypes";
+
+import OpenAI from "openai";
+import { enrichLinkMemory } from "@/lib/linkMemory";
+
+const openai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
+});
+
+function normalizeTags(tags) {
+  if (Array.isArray(tags)) return tags.map((tag) => String(tag).trim()).filter(Boolean);
+  if (typeof tags === "string") return tags.split(",").map((tag) => tag.trim()).filter(Boolean);
+  return [];
+}
+
+async function verifyWorkspaceAccess(userId, workspaceId) {
+  if (!userId || !workspaceId) {
+    return false;
+  }
+
+  const membership = await prisma.workspaceMember.findFirst({
+    where: {
+      userId,
+      workspaceId,
+    },
+    select: { id: true },
+  });
+
+  return Boolean(membership);
+}
+
+function normalizeType(type) {
+  return MEMORY_TYPES.includes(type) ? type : "note";
+}
+
 export async function GET(req) {
   try {
+    const { userId } = await auth();
+    if (!userId) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const { searchParams } = new URL(req.url);
+    const collectionId = searchParams.get("collectionId");
+    const workspaceId = searchParams.get("workspaceId");
 
-    const folderId =
-      searchParams.get("folderId");
-
-    const workspaceId =
-      searchParams.get("workspaceId");
-
-    if (!folderId && !workspaceId) {
+    if (!workspaceId) {
       return NextResponse.json([]);
     }
 
-    const where = {
-      ...(workspaceId
-        ? { workspaceId }
-        : {}),
+    const hasAccess = await verifyWorkspaceAccess(userId, workspaceId);
+    if (!hasAccess) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
-      ...(folderId
-        ? { folderId }
-        : {}),
+    const where = {
+      workspaceId,
+      ...(collectionId ? { collectionId } : {}),
+      isArchived: false,
     };
 
-    const notes =
-      await prisma.note.findMany({
-        where,
+    const memoryItems = await prisma.memoryItem.findMany({
+      where,
+      orderBy: [{ isPinned: "desc" }, { updatedAt: "desc" }],
+    });
 
-        orderBy: [
-          {
-            isPinned: "desc",
-          },
-
-          {
-            updatedAt: "desc",
-          },
-        ],
-      });
-
-    return NextResponse.json(notes);
-
+    return NextResponse.json(memoryItems);
   } catch (error) {
-    console.error(
-      "GET NOTES ERROR:",
-      error
-    );
-
-    return NextResponse.json(
-      {
-        error: "Failed to fetch notes",
-      },
-      {
-        status: 500,
-      }
-    );
+    console.error("GET MEMORY ITEMS ERROR:", error);
+    return NextResponse.json({ error: "Failed to fetch memory items" }, { status: 500 });
   }
 }
 
-//
-// =========================
-// CREATE NOTE
-// =========================
-//
 export async function POST(req) {
   try {
-    console.log(
-      "🚀 NOTE CREATE STARTED"
-    );
+    const { userId } = await auth();
+    if (!userId) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
 
     const body = await req.json();
-
     const {
-      folderId,
+      collectionId,
       workspaceId,
-      userId,
-
       title,
       content,
-
       type,
       tags,
       summary,
-
       isPinned,
+      spaceId: requestedSpaceId,
+      fileUrl,
+      externalUrl,
+      coverImage,
     } = body;
 
-    //
-    // VALIDATION
-    //
-    if (!workspaceId || !userId) {
-      return NextResponse.json(
-        {
-          error:
-            "Missing workspaceId or userId",
-        },
-        {
-          status: 400,
-        }
-      );
+    if (!workspaceId) {
+      return NextResponse.json({ error: "Missing workspaceId" }, { status: 400 });
     }
 
-    //
-    // SAFE VALUES
-    //
-    const safeTitle =
-      title || "Untitled";
+    const hasAccess = await verifyWorkspaceAccess(userId, workspaceId);
+    if (!hasAccess) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
-    const safeContent =
-      content || "";
+    const safeType = normalizeType(type);
+    const safeTags = normalizeTags(tags);
+    const safeTitle = String(title || "Untitled").trim() || "Untitled";
 
-    //
-    // CREATE NOTE
-    //
-    const note =
-      await prisma.note.create({
-        data: {
-          title: safeTitle,
+    let resolvedCollectionId = collectionId || null;
+    let resolvedSpaceId = requestedSpaceId || null;
 
-          content: safeContent,
-
-          type: type || "note",
-
-          tags: tags || [],
-
-          summary: summary || "",
-
-          aiSummary:
-            summary ||
-            safeContent.slice(0, 500),
-
-          isPinned:
-            isPinned || false,
-
-          embeddingReady: false,
-
-          folderId,
+    if (resolvedCollectionId) {
+      const collection = await prisma.collection.findFirst({
+        where: {
+          id: resolvedCollectionId,
           workspaceId,
-          userId,
+        },
+        select: {
+          id: true,
+          spaceId: true,
         },
       });
 
-    console.log(
-      "✅ NOTE CREATED:",
-      note.id
-    );
+      if (!collection) {
+        return NextResponse.json({ error: "Collection not found" }, { status: 404 });
+      }
 
-    //
-    // CREATE CHUNKS
-    //
-    const chunks =
-      chunkText(safeContent);
+      resolvedCollectionId = collection.id;
+      resolvedSpaceId = resolvedSpaceId || collection.spaceId;
+    }
 
-    console.log(
-      "📦 TOTAL CHUNKS:",
-      chunks.length
-    );
+    if (resolvedSpaceId) {
+      const space = await prisma.space.findFirst({
+        where: {
+          id: resolvedSpaceId,
+          workspaceId,
+        },
+        select: { id: true },
+      });
 
-    //
-    // INSERT CHUNKS
-    //
-    for (
-      let i = 0;
-      i < chunks.length;
-      i++
-    ) {
-      try {
-        const chunk = chunks[i];
-
-        //
-        // CREATE EMBEDDING
-        //
-        let embedding = null;
-
-        try {
-          embedding =
-            await createEmbedding(
-              chunk
-            );
-        } catch (
-          embeddingError
-        ) {
-          console.error(
-            `CHUNK ${i} EMBEDDING ERROR:`,
-            embeddingError
-          );
-        }
-
-        //
-        // CREATE CHUNK
-        //
-        const createdChunk =
-          await prisma.noteChunk.create({
-            data: {
-              noteId: note.id,
-
-              workspaceId,
-
-              content: chunk,
-
-              chunkIndex: i,
-
-              tokenCount:
-                chunk.length,
-
-              metadata: {
-                title: safeTitle,
-                type:
-                  type || "note",
-              },
-            },
-          });
-
-        //
-        // OPTIONAL:
-        // SAVE VECTOR VIA RAW SQL
-        //
-        if (embedding) {
-          try {
-            await prisma.$executeRawUnsafe(
-              `
-              UPDATE "NoteChunk"
-              SET embedding = $1::vector
-              WHERE id = $2
-              `,
-              JSON.stringify(embedding),
-              createdChunk.id
-            );
-          } catch (vectorError) {
-            console.error(
-              `VECTOR SAVE ERROR ${i}:`,
-              vectorError
-            );
-          }
-        }
-
-        console.log(
-          `✅ CHUNK ${i} CREATED:`,
-          createdChunk.id
-        );
-
-      } catch (chunkError) {
-        console.error(
-          `❌ CHUNK ${i} ERROR:`,
-          chunkError
-        );
+      if (!space) {
+        return NextResponse.json({ error: "Space not found" }, { status: 404 });
       }
     }
 
-    //
-    // BUILD RELATIONSHIPS
-    //
-    try {
-      console.log(
-        "🕸️ BUILDING RELATIONSHIPS"
+  let finalTitle = safeTitle;
+
+let finalSummary =
+  summary || "";
+
+let rawContent = "";
+
+/*
+=====================================
+LINK MEMORY PIPELINE
+=====================================
+*/
+
+if (
+  safeType === "link" &&
+  externalUrl
+) {
+  const enriched = await enrichLinkMemory({
+    url: externalUrl,
+    title: safeTitle,
+  });
+
+  finalTitle = enriched.title;
+  rawContent = serializeMemoryContent(
+    "link",
+    enriched.content
+  );
+  finalSummary = enriched.summary;
+
+  if (!safeTags.length) {
+    safeTags.push(...enriched.tags);
+  }
+}
+
+/*
+=====================================
+TASK MEMORY PIPELINE
+=====================================
+*/
+
+else if (safeType === "task") {
+
+  const parsedContent =
+    typeof content === "object"
+      ? content
+      : {};
+
+  const taskBrief =
+    parsedContent.description ||
+    summary ||
+    "";
+
+/*
+=========================
+RETRIEVE RELATED MEMORIES
+=========================
+*/
+
+const relatedMemories =
+  await hybridRetrieveNotes({
+    query: `
+      ${safeTitle}
+      ${taskBrief}
+    `,
+    workspaceId,
+    limit: 5,
+  });
+
+const memoryContext =
+  relatedMemories
+    .map(
+      (memory) => `
+TITLE:
+${memory.title}
+
+TYPE:
+${memory.type}
+
+SUMMARY:
+${memory.summary || ""}
+`
+    )
+    .join("\n\n");
+
+
+  /*
+  =========================
+  AI TASK GENERATION
+  =========================
+  */
+
+  let generatedTask = {
+    summary: "",
+    priority: "medium",
+    subtasks: [],
+    labels: [],
+    blockers: "",
+    aiPlan: "",
+  };
+
+  try {
+
+    const aiResponse =
+      await openai.chat.completions.create({
+        model: "gpt-4.1-mini",
+
+        response_format: {
+          type: "json_object",
+        },
+
+        messages: [
+          {
+            role: "system",
+
+            content: `
+You are an AI task planning system.
+
+Generate structured execution plans.
+
+Return JSON only.
+
+Format:
+
+{
+  "summary": "...",
+  "priority": "low | medium | high | urgent",
+  "subtasks": ["..."],
+  "labels": ["..."],
+  "blockers": "...",
+  "aiPlan": "..."
+}
+            `,
+          },
+
+          {
+  role: "user",
+
+  content: `
+TASK TITLE:
+${safeTitle}
+
+TASK BRIEF:
+${taskBrief}
+
+RELEVANT WORKSPACE MEMORIES:
+${memoryContext}
+
+Use the workspace memories to generate:
+- smarter subtasks
+- useful labels
+- execution strategy
+- related knowledge connections
+`,
+},
+        ],
+
+        temperature: 0.4,
+      });
+
+    generatedTask =
+      JSON.parse(
+        aiResponse.choices?.[0]?.message?.content || "{}"
       );
+  console.log("GENERATED TASK:", generatedTask);
 
-      await buildNoteRelationships(
-        note
-      );
+  } catch (taskError) {
 
-      console.log(
-        "✅ RELATIONSHIPS CREATED"
-      );
-
-    } catch (relationError) {
-      console.error(
-        "RELATIONSHIP ERROR:",
-        relationError
-      );
-    }
-
-    //
-    // MARK READY
-    //
-    await prisma.note.update({
-      where: {
-        id: note.id,
-      },
-
-      data: {
-        embeddingReady: true,
-      },
-    });
-
-    console.log(
-      "🎉 NOTE PIPELINE COMPLETE"
-    );
-
-    return NextResponse.json({
-      success: true,
-      note,
-    });
-
-  } catch (error) {
     console.error(
-      "CREATE NOTE ERROR:",
-      error
+      "TASK GENERATION ERROR:",
+      taskError
     );
+  }
 
-    return NextResponse.json(
+  /*
+  =========================
+  FINAL TASK CONTENT
+  =========================
+  */
+
+  rawContent =
+    serializeMemoryContent(
+      "task",
       {
-        error:
-          "Failed to create note",
-      },
-      {
-        status: 500,
+
+        description:
+          taskBrief,
+
+        status:
+          "todo",
+
+        priority:
+          generatedTask.priority || "medium",
+
+        dueDate:
+          "",
+
+        assignee:
+          "",
+
+        progress:
+          0,
+
+        labels:
+          generatedTask.labels || [],
+
+        aiSummary:
+          generatedTask.summary || "",
+
+        aiPlan:
+          generatedTask.aiPlan || "",
+
+        subtasks:
+          generatedTask.subtasks || [],
+
+        linkedMemories:
+  relatedMemories.map(
+    (memory) => ({
+      id: memory.id,
+      title: memory.title,
+      type: memory.type,
+      summary: memory.summary || "",
+    })
+  ),
+        blockers:
+          generatedTask.blockers || "",
+
+        suggestedTools:
+          [],
+
+        executionNotes:
+          "",
+
+        completedAt:
+          "",
+
+        createdBy:
+          userId,
       }
     );
+
+  finalSummary =
+    generatedTask.summary ||
+    taskBrief ||
+    "Task created";
+}
+
+/*
+=====================================
+OTHER MEMORY TYPES
+=====================================
+*/
+
+else {
+
+  rawContent =
+
+    typeof content === "string"
+
+      ? content
+
+      : content &&
+        typeof content === "object"
+
+      ? serializeMemoryContent(
+          safeType,
+          content
+        )
+
+      : createInitialMemoryContent(
+          safeType,
+          {
+            url:
+              externalUrl || "",
+          }
+        );
+
+  finalSummary =
+    summary ||
+
+    getMemoryPreviewText({
+      type: safeType,
+      content: rawContent,
+      summary: "",
+    }).slice(0, 280);
+}
+
+    const memoryItem = await prisma.memoryItem.create({
+      data: {
+        title: finalTitle,
+        content: rawContent,
+        type: safeType,
+        tags: safeTags,
+        summary: finalSummary,
+        isPinned: Boolean(isPinned),
+        embeddingReady: false,
+        collectionId: resolvedCollectionId,
+        spaceId: resolvedSpaceId,
+        workspaceId,
+        userId,
+        fileUrl: fileUrl || null,
+        externalUrl: externalUrl || null,
+        coverImage: coverImage || null,
+      },
+    });
+
+    await rebuildMemoryItemIndex(memoryItem);
+
+    if (safeType === "note") {
+      try {
+        await buildNoteRelationships(memoryItem);
+      } catch (relationError) {
+        console.error("RELATIONSHIP ERROR:", relationError);
+      }
+    }
+
+    return NextResponse.json(memoryItem);
+  } catch (error) {
+    console.error("CREATE MEMORY ITEM ERROR:", error);
+    return NextResponse.json({ error: "Failed to create memory item" }, { status: 500 });
   }
 }

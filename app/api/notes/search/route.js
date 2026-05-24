@@ -3,43 +3,24 @@ import prisma from "@/lib/prisma";
 
 export async function GET(req) {
   try {
-    const { searchParams } =
-      new URL(req.url);
+    const { searchParams } = new URL(req.url);
+    const query = searchParams.get("q");
+    const workspaceId = searchParams.get("workspaceId");
 
-    const query =
-      searchParams.get("q");
+    if (!query?.trim()) return NextResponse.json([]);
 
-    //
-    // prevent empty spam
-    //
-    if (!query?.trim()) {
-      return NextResponse.json([]);
-    }
+    const memoryItems = await prisma.memoryItem.findMany({
+      where: {
+        ...(workspaceId ? { workspaceId } : {}),
+        title: { contains: query, mode: "insensitive" },
+      },
+      select: { id: true, title: true },
+      take: 8,
+    });
 
-    const notes =
-      await prisma.note.findMany({
-        where: {
-          title: {
-            contains: query,
-            mode: "insensitive",
-          },
-        },
-
-        select: {
-          id: true,
-          title: true,
-        },
-
-        take: 8,
-      });
-
-    return NextResponse.json(notes);
+    return NextResponse.json(memoryItems);
   } catch (err) {
     console.error(err);
-
-    return NextResponse.json(
-      [],
-      { status: 500 }
-    );
+    return NextResponse.json([], { status: 500 });
   }
 }

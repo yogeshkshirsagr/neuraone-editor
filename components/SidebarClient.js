@@ -54,11 +54,11 @@ export default function SidebarClient({ workspaceId, workspaceName }) {
   return (
     <div
       style={{
-        width: isCollapsed ? 64 : 280,
+        width: isCollapsed ? 72 : "var(--sidebar-width)",
         height: "100vh",
         background: "#f3f4f6",
-        borderRight: "1px solid #f3f4f6",
-        padding: "18px 8px 20px",
+        borderRight: "1px solid var(--panel-border)",
+        padding: "16px 10px 20px",
         display: "flex",
         flexDirection: "column",
         boxSizing: "border-box",
@@ -212,7 +212,7 @@ export default function SidebarClient({ workspaceId, workspaceName }) {
           padding: isCollapsed ? 0 : "0 12px",
           marginBottom: 16,
           borderRadius: 10,
-          background: "#e3e6ec",
+          background: "#f3f4f6",
           boxSizing: "border-box",
         }}
       >
@@ -274,10 +274,10 @@ export default function SidebarClient({ workspaceId, workspaceName }) {
         ref={profileRef}
         style={{
           position: "relative",
-          margin: "0 -8px -20px",
+          margin: "0 -10px -20px",
           padding: isCollapsed ? "12px 10px" : "12px 12px",
           background: "#f9fafb",
-          borderTop: "1px solid #dbeafe",
+          borderTop: "1px solid var(--panel-border)",
           boxSizing: "border-box",
         }}
       >
@@ -425,7 +425,6 @@ export default function SidebarClient({ workspaceId, workspaceName }) {
                 flex: isCollapsed ? "0 0 44px" : "0 0 40px",
                 borderRadius: "50%",
                 background: "#6672d5",
-                border: "1px solid #fff",
                 boxShadow: "0 0 0 1px #9ca3af",
                 color: "#fff",
                 display: "grid",
@@ -470,7 +469,7 @@ export default function SidebarClient({ workspaceId, workspaceName }) {
             <ChevronsUpDown
               size={18}
               strokeWidth={2}
-              style={{ color: "#00b7c7", flex: "0 0 auto" }}
+              style={{ color: "#8a8f98", flex: "0 0 auto" }}
             />
           )}
         </button>

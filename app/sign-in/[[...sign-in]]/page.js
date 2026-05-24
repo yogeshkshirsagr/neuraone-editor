@@ -21,7 +21,7 @@ export default function Page() {
       <div
         style={{
           flex: 1,
-          background: "#f3f4f6",
+          background: "#ffffff",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
@@ -47,7 +47,7 @@ export default function Page() {
           justifyContent: "center",
         }}
       >
-        <div style={{ maxWidth: 700 }}>
+        <div style={{ maxWidth: 700,fontSize:32, }}>
           <h1>NeuraOne</h1>
           <h2
             style={{
@@ -58,7 +58,7 @@ export default function Page() {
           >
             Your personal knowledge system, reimagined.
           </h2>
-          <p style={{ color: "#6b7280" }}>
+          <p style={{ color: "#6b7280",fontSize:18,fontweight:700, }}>
             One intelligent space to save, organize, and retrieve your knowledge instantly.
           </p>
         </div>

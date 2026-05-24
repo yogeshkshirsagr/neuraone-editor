@@ -72,21 +72,48 @@ export async function GET(req) {
     //
     // LOAD MESSAGES
     //
-    const messages =
-      await prisma.chatMessage.findMany(
-        {
-          where: {
-            conversationId,
-          },
+    const messages = await prisma.chatMessage.findMany({
+      where: {
+        conversationId,
+      },
+      orderBy: {
+        createdAt: "asc",
+      },
+    });
 
-          orderBy: {
-            createdAt: "asc",
-          },
-        }
-      );
+    const executions = await prisma.chatToolExecution.findMany({
+      where: {
+        conversationId,
+        messageId: {
+          in: messages.map((message) => message.id).filter(Boolean),
+        },
+      },
+      orderBy: {
+        createdAt: "asc",
+      },
+    });
+
+    const executionsByMessageId = new Map();
+    for (const execution of executions) {
+      const list = executionsByMessageId.get(execution.messageId) || [];
+      list.push({
+        id: execution.id,
+        toolName: execution.toolName,
+        status: execution.status,
+        label: execution.label,
+        description: execution.description,
+        summary: execution.output?.summary || null,
+        startedAt: execution.startedAt,
+        completedAt: execution.completedAt,
+      });
+      executionsByMessageId.set(execution.messageId, list);
+    }
 
     return NextResponse.json(
-      messages
+      messages.map((message) => ({
+        ...message,
+        executions: executionsByMessageId.get(message.id) || [],
+      }))
     );
   } catch (error) {
     console.error(

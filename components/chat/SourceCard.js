@@ -1,286 +1,298 @@
 "use client";
 
+import { memo } from "react";
 import { useRouter } from "next/navigation";
-
 import {
-  FileText,
   ExternalLink,
-  Folder,
+  FileText,
+  Link2,
+  NotebookText,
 } from "lucide-react";
 
-export default function SourceCard({
-  source,
-  workspaceId,
-}) {
+function formatMatch(source) {
+  const score = Number(source?.score || source?.similarity || 0);
+
+  if (Number.isNaN(score)) {
+    return null;
+  }
+
+  const normalized =
+    score > 1
+      ? Math.min(Math.round(score), 100)
+      : Math.round(score * 100);
+
+  return `${normalized}% match`;
+}
+
+function formatUpdatedAt(updatedAt) {
+  if (!updatedAt) {
+    return null;
+  }
+
+  const date = new Date(updatedAt);
+
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+
+  return `Updated ${date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  })}`;
+}
+
+function confidenceBadge(source) {
+  const label =
+    source?.relationStrength === "bidirectional"
+      ? "Strong link"
+      : source?.relationStrength === "direct"
+        ? "Direct link"
+        : source?.confidence === "high" ||
+            source?.confidence === "strong"
+          ? "High confidence"
+          : source?.confidence === "medium" ||
+              source?.confidence === "good"
+            ? "Good match"
+            : null;
+
+  return label;
+}
+
+function TypeIcon({ type }) {
+  const normalized = String(type || "").toLowerCase();
+
+  if (normalized.includes("note")) {
+    return <NotebookText size={14} color="#64748b" />;
+  }
+
+  return <FileText size={14} color="#64748b" />;
+}
+
+function SourceCard({ source, workspaceId }) {
   const router = useRouter();
 
-  //
-  // SAFETY
-  //
   if (!source) {
     return null;
   }
 
-  //
-  // NORMALIZE VALUES
-  //
-  const noteId =
-    source.noteId ||
-    source.id ||
-    "";
+  const noteId = source.noteId || source.id || "";
 
-  const folderId =
-    source.folderId || "";
+  const title = source.title || "Untitled Note";
 
-  const title =
-    source.title ||
-    "Untitled Note";
+  const folderName = source.folderName || "General";
 
-  const type =
-    source.type ||
-    "Knowledge";
+  const noteType = source.type || "Note";
 
   const preview =
     source.preview ||
     source.content ||
-    "";
+    "No preview available.";
 
-  //
-  // FIX:
-  // fallback workspaceId from source
-  //
-  const finalWorkspaceId =
-    workspaceId ||
-    source.workspaceId;
+  const matchLabel = formatMatch(source);
 
-  //
-  // OPEN NOTE
-  //
+  const updatedLabel = formatUpdatedAt(source.updatedAt);
+
+  const relationCount = Number(
+    source.relationCount || 0
+  );
+
+  const badge = confidenceBadge(source);
+
+  const resolvedWorkspaceId =
+    workspaceId || source.workspaceId;
+
   function openSource() {
-    if (
-      !finalWorkspaceId ||
-      !folderId ||
-      !noteId
-    ) {
-      console.error(
-        "Missing routing params",
-        {
-          workspaceId:
-            finalWorkspaceId,
-          folderId,
-          noteId,
-        }
-      );
-
+    if (!resolvedWorkspaceId || !noteId) {
       return;
     }
 
     router.push(
-      `/workspace/${finalWorkspaceId}/memories/${folderId}/${noteId}`
+      `/workspace/${resolvedWorkspaceId}/memories/note/${noteId}`
     );
   }
 
   return (
-    <div
-      style={{
-        border:
-          "1px solid #e2e8f0",
-
-        borderRadius: 22,
-
-        background: "#ffffff",
-
-        padding: 18,
-
-        transition:
-          "all 0.18s ease",
-
-        cursor: "pointer",
-      }}
+    <button
+      type="button"
       onClick={openSource}
+      style={{
+        width: "100%",
+        background: "#ffffff",
+        border: "1px solid #e5e7eb",
+        borderRadius: 12,
+        padding: 12,
+        textAlign: "left",
+        cursor: "pointer",
+        transition: "all 0.2s ease",
+      }}
       onMouseEnter={(e) => {
-        e.currentTarget.style.border =
-          "1px solid #cbd5e1";
-
+        e.currentTarget.style.borderColor = "#cbd5e1";
         e.currentTarget.style.transform =
           "translateY(-1px)";
-
         e.currentTarget.style.boxShadow =
-          "0 4px 14px rgba(15,23,42,0.06)";
+          "0 8px 24px rgba(15,23,42,0.05)";
       }}
       onMouseLeave={(e) => {
-        e.currentTarget.style.border =
-          "1px solid #e2e8f0";
-
+        e.currentTarget.style.borderColor = "#e5e7eb";
         e.currentTarget.style.transform =
           "translateY(0px)";
-
-        e.currentTarget.style.boxShadow =
-          "none";
+        e.currentTarget.style.boxShadow = "none";
       }}
     >
-      {/* TOP */}
-
       <div
         style={{
           display: "flex",
-          justifyContent:
-            "space-between",
           alignItems: "flex-start",
-          gap: 14,
+          justifyContent: "space-between",
+          gap: 12,
         }}
       >
-        {/* LEFT */}
-
-        <div
-          style={{
-            display: "flex",
-            gap: 14,
-            flex: 1,
-            minWidth: 0,
-          }}
-        >
-          {/* ICON */}
-
+        <div style={{ flex: 1, minWidth: 0 }}>
+          {/* TITLE */}
           <div
             style={{
-              width: 48,
-              height: 48,
-              borderRadius: 16,
-              background: "#f8fafc",
-              border:
-                "1px solid #e2e8f0",
               display: "flex",
-              alignItems:
-                "center",
-              justifyContent:
-                "center",
-              flexShrink: 0,
+              alignItems: "center",
+              gap: 8,
+              marginBottom: 6,
             }}
           >
-            <FileText
-              size={20}
-              color="#0f172a"
-            />
-          </div>
-
-          {/* CONTENT */}
-
-          <div
-            style={{
-              flex: 1,
-              minWidth: 0,
-            }}
-          >
-            {/* TITLE */}
+            <TypeIcon type={noteType} />
 
             <div
               style={{
-                fontSize: 16,
+                fontSize: 14,
                 fontWeight: 700,
-                color: "#0f172a",
-                marginBottom: 6,
+                color: "#111827",
                 overflow: "hidden",
-                textOverflow:
-                  "ellipsis",
-                whiteSpace:
-                  "nowrap",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
               }}
             >
               {title}
             </div>
+          </div>
 
-            {/* TYPE */}
+          {/* META */}
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 8,
+              alignItems: "center",
+              fontSize: 12,
+              color: "#64748b",
+              marginBottom: 8,
+            }}
+          >
+            <span>{folderName}</span>
 
+            <span>•</span>
+
+            <span>{noteType}</span>
+
+            {matchLabel ? (
+              <>
+                <span>•</span>
+                <span>{matchLabel}</span>
+              </>
+            ) : null}
+
+            {relationCount > 0 ? (
+              <>
+                <span>•</span>
+
+                <span
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                  }}
+                >
+                  <Link2 size={12} />
+
+                  {relationCount}{" "}
+                  {relationCount === 1
+                    ? "link"
+                    : "links"}
+                </span>
+              </>
+            ) : null}
+          </div>
+
+          {/* PREVIEW */}
+          <div
+            style={{
+              fontSize: 13,
+              lineHeight: 1.55,
+              color: "#475569",
+              marginBottom: 10,
+              display: "-webkit-box",
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: "vertical",
+              overflow: "hidden",
+            }}
+          >
+            {preview}
+          </div>
+
+          {/* FOOTER */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+            }}
+          >
             <div
               style={{
                 display: "flex",
-                alignItems:
-                  "center",
-                gap: 6,
-                fontSize: 13,
-                color: "#64748b",
-                marginBottom: 10,
+                alignItems: "center",
+                gap: 10,
+                flexWrap: "wrap",
               }}
             >
-              <Folder size={13} />
+              {badge ? (
+                <span
+                  style={{
+                    background: "#eef2ff",
+                    color: "#4338ca",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    padding: "4px 8px",
+                    borderRadius: 999,
+                  }}
+                >
+                  {badge}
+                </span>
+              ) : null}
 
-              <span>
-                {type}
-              </span>
+              {updatedLabel ? (
+                <span
+                  style={{
+                    fontSize: 12,
+                    color: "#94a3b8",
+                  }}
+                >
+                  {updatedLabel}
+                </span>
+              ) : null}
             </div>
-
-            {/* PREVIEW */}
-
-            {preview && (
-              <div
-                style={{
-                  fontSize: 14,
-                  color: "#475569",
-                  lineHeight: 1.7,
-
-                  display:
-                    "-webkit-box",
-
-                  WebkitLineClamp: 3,
-
-                  WebkitBoxOrient:
-                    "vertical",
-
-                  overflow:
-                    "hidden",
-                }}
-              >
-                {preview}
-              </div>
-            )}
           </div>
         </div>
 
-        {/* OPEN BUTTON */}
-
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-
-            openSource();
-          }}
+        <ExternalLink
+          size={16}
+          color="#94a3b8"
           style={{
-            height: 42,
-            padding:
-              "0 16px",
-
-            borderRadius: 14,
-
-            border:
-              "1px solid #dbe4ee",
-
-            background:
-              "#ffffff",
-
-            color: "#0f172a",
-
-            fontWeight: 600,
-
-            cursor: "pointer",
-
-            display: "flex",
-
-            alignItems:
-              "center",
-
-            gap: 8,
-
             flexShrink: 0,
+            marginTop: 2,
           }}
-        >
-          Open
-
-          <ExternalLink
-            size={15}
-          />
-        </button>
+        />
       </div>
-    </div>
+    </button>
   );
 }
+
+export default memo(SourceCard);

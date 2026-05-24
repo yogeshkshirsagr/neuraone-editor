@@ -1,13 +1,30 @@
 import Sidebar from "@/components/Sidebar";
 
-
-export default async function WorkspaceLayout({ children, params }) {
+export default async function WorkspaceLayout({
+  children,
+  params,
+}) {
   const { workspaceId } = await params;
 
   return (
-    <div style={{ display: "flex" }}>
+    <div
+      style={{
+        display: "flex",
+        height: "100vh",
+        overflow: "hidden",
+        background: "#f8fafc",
+      }}
+    >
       <Sidebar workspaceId={workspaceId} />
-      <div style={{ flex: 1 }}>{children}</div>
+
+      <main
+        style={{
+          flex: 1,
+          overflow: "hidden",
+        }}
+      >
+        {children}
+      </main>
     </div>
   );
 }

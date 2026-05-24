@@ -4,39 +4,24 @@ import { initUser } from "@/lib/initUser";
 
 import Navbar from "@/components/landing/Navbar";
 import HeroSection from "@/components/landing/HeroSection";
-import MemoryEngine from "@/components/landing/MemoryEngine";
-import RetrievalFlow from "@/components/landing/RetrievalFlow";
-import WorkspacePreview from "@/components/landing/WorkspacePreview";
-import ArchitectureSection from "@/components/landing/ArchitectureSection";
-import CTASection from "@/components/landing/CTASection";
 import Footer from "@/components/landing/Footer";
 
 export default async function Page() {
   const { userId } = await auth();
 
-  if (!userId) {
-    return (
-      <main className="landing-page">
-        <Navbar />
+  if (userId) {
+    const workspaceId = await initUser(userId);
 
-        <HeroSection />
-
-        <MemoryEngine />
-
-        <RetrievalFlow />
-
-        <WorkspacePreview />
-
-        <ArchitectureSection />
-
-        <CTASection />
-
-        <Footer />
-      </main>
-    );
+    redirect(`/workspace/${workspaceId}/chat`);
   }
 
-  const workspaceId = await initUser(userId);
+  return (
+    <main className="landing-page">
+      <Navbar />
 
-  redirect(`/workspace/${workspaceId}/chat`);
+      <HeroSection />
+
+      <Footer />
+    </main>
+  );
 }

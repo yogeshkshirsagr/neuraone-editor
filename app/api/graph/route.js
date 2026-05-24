@@ -3,59 +3,28 @@ import prisma from "@/lib/prisma";
 
 export async function GET() {
   try {
-    //
-    // FETCH NOTES
-    //
-    const notes = await prisma.note.findMany({
-      select: {
-        id: true,
-        title: true,
-        type: true,
-      },
+    const memoryItems = await prisma.memoryItem.findMany({
+      select: { id: true, title: true, type: true },
     });
 
-    //
-    // FETCH RELATIONS
-    //
-    const relations =
-      await prisma.noteRelation.findMany({
-        select: {
-          fromNoteId: true,
-          toNoteId: true,
-        },
-      });
+    const relations = await prisma.memoryRelation.findMany({
+      select: { fromMemoryId: true, toMemoryId: true },
+    });
 
-    //
-    // BUILD NODES
-    //
-    const nodes = notes.map((note) => ({
-      id: note.id,
-      name: note.title || "Untitled",
-      type: note.type || "note",
+    const nodes = memoryItems.map((item) => ({
+      id: item.id,
+      name: item.title || "Untitled",
+      type: item.type || "note",
     }));
 
-    //
-    // BUILD LINKS
-    //
     const links = relations.map((rel) => ({
-      source: rel.fromNoteId,
-      target: rel.toNoteId,
+      source: rel.fromMemoryId,
+      target: rel.toMemoryId,
     }));
 
-    return NextResponse.json({
-      nodes,
-      links,
-    });
+    return NextResponse.json({ nodes, links });
   } catch (error) {
     console.error("GRAPH API ERROR:", error);
-
-    return NextResponse.json(
-      {
-        error: "Failed to load graph",
-      },
-      {
-        status: 500,
-      }
-    );
+    return NextResponse.json({ error: "Failed to load graph" }, { status: 500 });
   }
 }
